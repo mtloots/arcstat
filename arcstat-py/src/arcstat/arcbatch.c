@@ -954,10 +954,27 @@ static void bt_k_readings(const double *o, double *ab) {
   arck4_readings(th, &g, r);
   ab[0] = r[0]; ab[1] = r[1];
 }
+/* the whole locus: the two rows of outp (11 each) become the best fit found with h < 0 (piece 1) and the
+ * best with h >= 0 (piece 2), from the candidates in op and extra (NULL, or one more row). The halves of
+ * the locus only place the starts, and a search from one half may end on the other side of zero (until
+ * 0.4.1 the rows were labelled by the half the search started from). A tie keeps the earlier candidate. */
+static void bt_eq_slots(double *op, const double *extra) {
+  double c[3][11]; int nc = 0;
+  for (int p = 0; p < 2; p++) if (isfinite(op[11 * p + 7])) memcpy(c[nc++], op + 11 * p, sizeof c[0]);
+  if (extra && isfinite(extra[7])) memcpy(c[nc++], extra, sizeof c[0]);
+  for (int i = 0; i < 22; i++) op[i] = NAN;
+  for (int j = 0; j < nc; j++) {
+    int s = c[j][6] < 0.0 ? 0 : 1;
+    double *d = op + 11 * s;
+    if (!isfinite(d[7]) || c[j][7] < d[7]) { memcpy(d, c[j], sizeof c[0]); d[10] = s + 1; }
+  }
+}
 /* npiece = 0: the whole locus, computed here, inside bounds = (k_lo, k_hi, h_lo, h_hi); otherwise
  * npiece tables (TH increasing within each, split by toff), each interpolated linearly and never
  * extrapolated. out: 11 per run (g0, m, g1, mu, sg, k, h, rss, a, b, piece); outp: the
- * same 11 for the best fit on every piece, pieces within runs; the whole locus is searched as two, h <= 0 and h >= 0. */
+ * same 11 for the best fit on every piece, pieces within runs. The whole locus is searched from starts on
+ * two halves, h <= 0 and h >= 0; its piece is 1 for a fitted h < 0 and 2 for h >= 0, in out and outp
+ * alike (bt_eq_slots), on both the gated and the ungated path. */
 void arcbt_k4eq(const double *X, const double *Y, const int *off, const int *nr,
                 const int *npiece, const double *TH, const double *TK, const int *toff,
                 const double *bounds, const int *drift, const int *it1, const int *it2,
@@ -1025,6 +1042,7 @@ void arcbt_k4eq(const double *X, const double *Y, const int *off, const int *nr,
               if (*npiece <= 0) out[11 * (size_t)r + 10] = op[6] < 0.0 ? 1.0 : 2.0;
             }
           }
+          if (*npiece <= 0) bt_eq_slots(outp + 11 * (size_t)np * r, NULL);
           free(F);
         }
       }
@@ -1043,15 +1061,17 @@ void arcbt_k4eq(const double *X, const double *Y, const int *off, const int *nr,
         double *W = bt_grow(NULL, &cap, c.n);
         if (!W) continue;
         c.F = W; c.W = W + c.n;
-        double *q = bq + BT_DMAX * (size_t)(r * np + b), *o = out + 11 * (size_t)r;
+        double *q = bq + BT_DMAX * (size_t)(r * np + b), *o = out + 11 * (size_t)r, pre[11];
         if (tk.kind == BT_FULL) {
+          bt_theta(&c, q, pre);              /* the fit on its half before the polish over the whole locus */
+          bt_k_readings(pre, pre + 8);
           double p[BT_DMAX] = {q[0], q[1], q[2], q[3]};
           double f = bt_converge(&c, p, *it2, 1);
           if (f < pv[r * np + b]) { pv[r * np + b] = f; memcpy(q, p, sizeof p); }
         }
         bt_theta(&c, q, o);
         bt_k_readings(o, o + 8);
-        o[10] = b + 1;
+        o[10] = (tk.kind == BT_FULL) ? (o[6] < 0.0 ? 1.0 : 2.0) : b + 1;
         for (int p = 0; p < np; p++) {
           if (!isfinite(pv[r * np + p])) continue;
           double *op = outp + 11 * (size_t)(r * np + p);
@@ -1062,6 +1082,7 @@ void arcbt_k4eq(const double *X, const double *Y, const int *off, const int *nr,
           bt_k_readings(op, op + 8);
           op[10] = p + 1;
         }
+        if (tk.kind == BT_FULL) bt_eq_slots(outp + 11 * (size_t)(r * np), pre);
         free(W);
       }
     }
@@ -1257,13 +1278,13 @@ void arcbt_k4fit(const double *X, const double *Y, const int *off, const int *nr
   }
   free(act); free(res);
 }
-/* one run, for arcmv.c: the lowest physical minimum (the lowest of all if none is physical) from the
- * start grid, in the layout of arck4_fit_varpro */
-int arcbt_k4one(const double *x, const double *y, int n, const double *box, double hfix, double *o8) {
+/* one run, for arcmv.c: with phys the lowest physical minimum (the lowest of all if none is physical)
+ * from the start grid, without it the lowest of all; in the layout of arck4_fit_varpro */
+int arcbt_k4one(const double *x, const double *y, int n, const double *box, double hfix, int phys, double *o8) {
   int off[2] = {0, n}, act[1] = {0};
   double r[10];
-  bt_freefit(x, y, off, act, 1, box, hfix, 1, 1, 0, 12, 200, 8, r, NULL);
-  if (!isfinite(r[7])) bt_freefit(x, y, off, act, 1, box, hfix, 0, 1, 0, 12, 200, 8, r, NULL);
+  if (phys) bt_freefit(x, y, off, act, 1, box, hfix, 1, 1, 0, 12, 200, 8, r, NULL);
+  if (!phys || !isfinite(r[7])) bt_freefit(x, y, off, act, 1, box, hfix, 0, 1, 0, 12, 200, 8, r, NULL);
   for (int i = 0; i < 8; i++) o8[i] = r[i];
   return isfinite(r[7]) && r[7] < 1e11;
 }
@@ -1646,17 +1667,24 @@ static int bt_bootlen(const double *r, int n, int block) {
  * fit: 7 per run (g0, m, g1, mu, sg, k, h); box: 4 per run, the box of that run's own point fit;
  * gev[r]: the point fit is the h = 0 submodel, so h is held at 0 in the replicates; drift[r]: the
  * point fit carries the linear drift m x (0: m is held at 0 in the mean the residuals are taken from
- * and in every refit, as in the point fit); gate: 1 keeps a replicate only if its refit is physical
- * (g1 > 0, tangent reading in [0, max x]), the rule of a point fit made with gate = "best"; block: 0
+ * and in every refit, as in the point fit); gate[r], one per run: 0 no rule; 1 keeps a replicate only if
+ * its refit is physical (g1 > 0, tangent reading in [0, max x]), the rule of a point fit made with
+ * gate = "best"; 2 the floor rule of a point fit made with gate = TRUE (arcbt_k4fit, gate 1), started at
+ * the point fit's floor: the free refit is made with h >= hfloor[r] and kept if physical, and otherwise
+ * remade with each later (shallower) floor of floors[0..nfl-1] in turn, the first physical refit kept and
+ * the refit at the last floor if none is. hfloor[r] is otherwise box[2] (gate 2 needs it among floors). With
+ * gate[r] > 0 the h = 0 refit counts for sel only if it is physical, as the submodel of arcbt_k4fit with a
+ * gate. A refit with h held at 0 is made in the box itself, as the submodel of arcbt_k4fit is. block: 0
  * reads the block length off the residual autocorrelation, 1 resamples singly. Every replicate is
  * refitted by arck4_fit_varpro_dr from the fitted shape. out: 6 x B per run (a, b, k, h, sel, m): the
  * readings, the fitted shape, whether n log(rss_0/rss) - 2 < 0 would choose h = 0 (NaN where h
  * is held), and the fitted slope (exactly 0 without drift). bl: the block length used. seed: one per run; replicate b of a run depends on (seed, b)
- * only. Every setting of the point fit reaches the replicates: box, submodel, drift and gate. */
+ * only. Every setting of the point fit reaches the replicates: box, floor, submodel, drift and gate. With a
+ * block as long as the run the replicate is the data, and its refit starts at the point fit. */
 void arcbt_k4_boot(const double *X, const double *Y, const int *off, const int *nr,
                    const double *fit, const double *box, const int *gev, const int *drift,
-                   const int *gate, const int *B, const int *seed, const int *block, const int *maxit,
-                   int *bl, double *out) {
+                   const int *gate, const double *hfloor, const double *floors, const int *nfl,
+                   const int *B, const int *seed, const int *block, const int *maxit, int *bl, double *out) {
   int R = *nr, NB = *B, N = off[R];
   for (long i = 0; i < 6L * NB * R; i++) out[i] = NAN;
   double *m0 = (double *)malloc((size_t)N * sizeof(double));
@@ -1682,19 +1710,47 @@ void arcbt_k4_boot(const double *X, const double *Y, const int *off, const int *
       unsigned long long s = arcef_seed(seed[r], b);
       arcef_blockdraw(m0 + off[r], r0 + off[r], n, bl[r], &s, yb);
       double p0[4] = {f[3], log(f[4]), f[5], gev[r] ? 0.0 : f[6]};
-      double hold = gev[r] ? 0.0 : NAN, zero = 0.0, o[8], og[8], rd[3];
+      double hold = gev[r] ? 0.0 : NAN, zero = 0.0, o[8], og[8], rd[3] = {NAN, NAN, NAN};
+      const double *bx = box + 4 * (size_t)r;
+      double fb[4] = {bx[0], bx[1], gev[r] ? bx[2] : hfloor[r], bx[3]};
       double *res = out + 6 * ((size_t)r * NB + b);
-      arck4_fit_varpro_dr(x, yb, &n, p0, &one, maxit, box + 4 * (size_t)r, &hold, drift[r], o);
-      if (isfinite(o[7]) && o[7] < 1e11) {
-        double th[6] = {o[0], o[2], o[3], o[4], o[5], o[6]};
-        arck4_readings(th, &g, rd);
-        double ph[10] = {o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7], rd[0], rd[1]};
-        if (*gate && !bt_physical(ph, x, n)) { free(yb); continue; }
+      /* the floors of the rule, from the point fit's own: j0 .. nfl - 1 (one pass for any other gate) */
+      int j0 = 0, j1 = 1;
+      if (gate[r] == 2 && !gev[r]) {
+        j0 = *nfl; j1 = *nfl;
+        for (int j = 0; j < *nfl; j++) if (floors[j] == hfloor[r]) { j0 = j; break; }
+      }
+      int fitted = 0, phys = 0;
+      for (int j = j0; j < j1 && !phys; j++) {
+        double st[4] = {p0[0], p0[1], p0[2], p0[3]};
+        if (gate[r] == 2 && !gev[r]) { fb[2] = floors[j]; if (st[3] < fb[2]) st[3] = fb[2]; }
+        double oj[8];
+        arck4_fit_varpro_dr(x, yb, &n, st, &one, maxit, fb, &hold, drift[r], oj);
+        if (!(isfinite(oj[7]) && oj[7] < 1e11)) continue;
+        double th[6] = {oj[0], oj[2], oj[3], oj[4], oj[5], oj[6]}, rj[3];
+        arck4_readings(th, &g, rj);
+        double ph[10] = {oj[0], oj[1], oj[2], oj[3], oj[4], oj[5], oj[6], oj[7], rj[0], rj[1]};
+        phys = bt_physical(ph, x, n);
+        if (phys || j == j1 - 1) {                 /* a physical refit, or the one at the last floor */
+          memcpy(o, oj, sizeof o); memcpy(rd, rj, sizeof rd); fitted = 1;
+        }
+      }
+      if (fitted) {
+        if (gate[r] == 1 && !phys) { free(yb); continue; }
         res[0] = rd[0]; res[1] = rd[1]; res[2] = o[5]; res[3] = o[6]; res[5] = o[1];
         if (!gev[r]) {
           p0[3] = 0.0;
-          arck4_fit_varpro_dr(x, yb, &n, p0, &one, maxit, box + 4 * (size_t)r, &zero, drift[r], og);
-          if (isfinite(og[7])) res[4] = (n * log(og[7] / o[7]) - 2.0 < 0.0) ? 1.0 : 0.0;
+          arck4_fit_varpro_dr(x, yb, &n, p0, &one, maxit, bx, &zero, drift[r], og);
+          if (isfinite(og[7]) && og[7] < 1e11) {
+            int sel = n * log(og[7] / o[7]) - 2.0 < 0.0;
+            if (sel && gate[r]) {                /* with a gate, only a physical submodel is chosen */
+              double t0[6] = {og[0], og[2], og[3], og[4], og[5], og[6]}, r0[3];
+              arck4_readings(t0, &g, r0);
+              double p1[10] = {og[0], og[1], og[2], og[3], og[4], og[5], og[6], og[7], r0[0], r0[1]};
+              sel = bt_physical(p1, x, n);
+            }
+            res[4] = sel ? 1.0 : 0.0;
+          }
         }
       }
       free(yb);

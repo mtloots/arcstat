@@ -101,24 +101,64 @@ _lib.arcc_Q3.argtypes = [_dp, _ip, _dp, _dp]
 _lib.arcc_dens3.argtypes = [_dp, _ip, _dp, _dp, _dp]
 _lib.arcc_trigmom3.argtypes = [_ip, _dp, _dp, _ip, _dp]
 _lib.arcc_gof.argtypes = [_dp, _ip, _dp, _dp, _ip, _ip, _dp]
-def arcc_gof(theta, c3, mu, B=999, seed=4207):
-    """Goodness of fit of a fitted circular arc-length member: arc-length spacings statistic on the
-    probability-integral transform, whose reference law is distribution-free. Same bytes as R."""
-    out = (_ct.c_double * 2)()
-    _lib.arcc_gof(_vec(theta), _i(len(theta)), _d1(c3), _d1(mu), _i(B), _i(seed), out)
-    return {"stat": out[0], "p": out[1]}
+_lib.arcc_gof_pb.argtypes = [_dp, _ip, _ip, _ip, _ip, _dp]
+def arcc_gof(theta, c3, mu, B=999, seed=4207, calibrate="fixed", nodes=4096):
+    """Goodness of fit of a circular arc-length member (c3, mu): the arc-length spacings statistic of
+    the probability-integral transform through the member; see the R function of the same name.
+    calibrate="fixed" refers it to its law under uniform data, which is exact in level for any n and B
+    when the member is fixed in advance, and NOT exact for a member fitted to the same data (it can err
+    either way: estimation makes it conservative, a fitted c3 of the wrong sign makes it liberal).
+    calibrate="parametric" is for the member fitted by arcc_fit3(theta, nodes) (which (c3, mu) must be; it
+    is recomputed and checked): each reference sample is drawn from the fitted member and fitted again,
+    the parametric bootstrap; not exact either, and in simulation never above the nominal level. Returns {"stat", "p"}, with
+    "parametric" also "c3" and "mu". Same bytes as R."""
+    import math
+    if calibrate not in ("fixed", "parametric"):
+        raise ValueError("calibrate must be 'fixed' or 'parametric'")
+    if len(theta) < 2 or B < 1 or not all(math.isfinite(float(v)) for v in theta):
+        raise ValueError("arcc_gof: at least two finite angles, B >= 1")
+    if calibrate == "fixed":
+        out = (_ct.c_double * 2)()
+        _lib.arcc_gof(_vec(theta), _i(len(theta)), _d1(c3), _d1(mu), _i(B), _i(seed), out)
+        return {"stat": out[0], "p": out[1]}
+    out = (_ct.c_double * 4)()
+    _lib.arcc_gof_pb(_vec(theta), _i(len(theta)), _i(B), _i(seed), _i(nodes), out)
+    # all.equal of R with tolerance 1e-10: mean relative difference
+    tgt, cur = [float(c3), float(mu)], [out[2], out[3]]
+    sa = sum(abs(t) for t in tgt)
+    dif = sum(abs(t - c) for t, c in zip(tgt, cur))
+    if not (math.isfinite(dif) and (dif / sa if sa > 0 else dif) <= 1e-10):
+        raise ValueError('calibrate="parametric" needs (c3, mu) = arcc_fit3(theta, nodes) for these theta and nodes')
+    return {"stat": out[0], "p": out[1], "c3": out[2], "mu": out[3]}
 
 _lib.arcc_exact_ci.argtypes = [_dp, _ip, _ip, _ip, _dp, _ip, _ip, _ip, _dp, _dp]
-def arcc_exact_ci(theta, cgrid, B=999, stat=0, group=0, level=0.10, seed=4207):
+def _seq_len_out(a, b, n):
+    """R's seq(a, b, length.out = n), to the last bit: both ends exact, a + i (b - a)/(n - 1) between"""
+    if n == 1:
+        return [float(a)]
+    if n == 2:
+        return [float(a), float(b)]
+    if a == b:
+        return [float(a)] * n
+    n1 = n - 1
+    by = (b - a) / n1
+    return [float(a)] + [a + i * by for i in range(1, n1)] + [float(b)]
+
+def arcc_exact_ci(theta, cgrid=None, B=999, stat=0, group=0, level=0.10, seed=4207):
     """Exact confidence interval for |c3| of the wrapped order-three family, by inverting a Monte
     Carlo test on a rotation-invariant statistic. Level exact for any n and any B; the rotation is
-    removed by invariance. Same bytes as the R front."""
+    removed by invariance. cgrid None is the grid of the R front, 81 points from 0 to arcc_c3max().
+    Returns lower, upper, stat, pcurve, cgrid and excludes_uniform, as the R front. Same bytes as R."""
+    if cgrid is None:
+        cgrid = _seq_len_out(0.0, arcc_c3max(), 81)
+    cgrid = [float(v) for v in cgrid]
     ng = len(cgrid)
     out = (_ct.c_double * (3 + ng))()
     _lib.arcc_exact_ci(_vec(theta), _i(len(theta)), _i(B), _i(seed), _vec(cgrid), _i(ng),
                        _i(stat), _i(group), _d1(level), out)
     o = list(out)
-    return {"lower": o[0], "upper": o[1], "stat": o[2], "pcurve": o[3:3+ng]}
+    return {"lower": o[0], "upper": o[1], "stat": o[2], "pcurve": o[3:3+ng], "cgrid": cgrid,
+            "excludes_uniform": (o[0] == o[0]) and o[0] > 0}
 
 _lib.arcc_rand3.argtypes = [_dp, _ip, _dp, _dp, _dp]
 _lib.arcc_fit3.argtypes = [_dp, _ip, _ip, _dp]
@@ -471,6 +511,7 @@ _lib.arck4_readings.argtypes   = [_dp, _ip, _dp]
 _lib.arck4_fit_lmom.argtypes   = [_dp, _dp, _ip, _dp]
 _lib.arck4_fit_aleq.argtypes   = [_dp, _ip, _dp, _ip, _dp, _dp]
 _lib.arck4_fit_nls.argtypes    = [_dp, _dp, _ip, _dp, _dp]
+_lib.arck4_fit_nls_drift.argtypes = [_dp, _dp, _ip, _dp, _dp]
 _lib.arck4_fit_nalr.argtypes   = [_dp, _dp, _ip, _ip, _dp, _ip, _dp, _ip, _ip, _dp, _ip, _ip, _dp]
 
 def _pcode(p):
@@ -558,9 +599,18 @@ def k4_fit_aleq(y_sorted, bands_flat, J, start):
     _lib.arck4_fit_aleq(_vec(y_sorted), _i(len(y_sorted)), _vec(bands_flat), _i(J), _vec(start), out)
     return list(out)
 
-def k4_fit_nls(x, y, start):
-    """Deterministic kappa fits: L-moment shape inversion, quantile-domain arc-length shape fit,
-    curve-domain NLS and NALR (banded arc lengths of the running-median presmoothed polyline)"""
+def k4_fit_nls(x, y, start, drift=False):
+    """Curve-domain NLS fit of the kappa curve. Without drift: start and result in the transformed
+    six-vector of the R front, returns 7 values (g0, g1, mu, sigma, k, h, obj) in the order of R's
+    c(theta, obj). drift=True fits y = g0 + m x + g1 F(x), as R's k4_fit_nls(drift = TRUE): a start of six
+    gets m = 0 inserted after g0 (seven are used as given), and the 8 values returned are (g0, m, g1, mu,
+    sigma, k, h, obj), R's theta, drift and obj."""
+    start = [float(v) for v in start]
+    if drift:
+        if len(start) == 6:
+            start = [start[0], 0.0] + start[1:]
+        out = (_ct.c_double * 8)()
+        _lib.arck4_fit_nls_drift(_vec(x), _vec(y), _i(len(x)), _vec(start), out); return list(out)
     out = (_ct.c_double * 7)()
     _lib.arck4_fit_nls(_vec(x), _vec(y), _i(len(x)), _vec(start), out); return list(out)
 
@@ -901,15 +951,21 @@ def _drift(drift, fit, R):
         raise ValueError("drift=False for a fit with a nonzero slope m: the bootstrap must use the point fit's own setting")
     return d
 
-_lib.arcbt_k4_boot.argtypes = [_dp, _dp, _ip, _ip, _dp, _dp, _ip, _ip, _ip, _ip, _ip, _ip, _ip, _ip, _dp]
-def k4_boot(x, y, fit, box, gev=None, B=400, seed=4207, block=0, maxit=800, drift=None, gate=False):
+_lib.arcbt_k4_boot.argtypes = [_dp, _dp, _ip, _ip, _dp, _dp, _ip, _ip, _ip, _dp, _dp, _ip, _ip, _ip, _ip, _ip, _ip, _dp]
+def k4_boot(x, y, fit, box, gev=None, B=400, seed=4207, block=0, maxit=800, drift=None, gate=False,
+            floors=(-60, -8, -3, -1.2, -0.5, 0)):
     """Moving-block residual bootstrap of free kappa fits, many runs in one call; see the R function
     of the same name. fit: rows (g0, m, g1, mu, sigma, k, h, ...); box: one (k_lo, k_hi, h_lo, h_hi)
     or one per run; gev: one flag or one per run, None reads column 10 of rows of k4_fit (14 or more
     numbers) and is False otherwise; drift: None reads it off the fit (False where m is exactly 0);
-    gate: "best" keeps only physical refits, as a point fit made with gate="best". Every replicate is
-    fitted under the point fit's box, submodel, drift and gate. Returns (boot, block): boot[r][b] is
-    (a, b, k, h, sel, m), m the fitted slope (exactly 0 without drift)."""
+    gate: False, True or "best", as given to k4_fit. "best" keeps only physical refits. True is the floor
+    rule of k4_fit from the point fit's own floor on: it needs rows of k4_fit (14 or more numbers) and the
+    floors of that call; the free refit is made with h at least the fit's h_floor (column 12) and kept if
+    physical, and otherwise remade at each later floor, the first physical refit kept and the refit at the
+    last floor if none is. With either gate the h = 0 refit counts for sel only if physical. Every
+    replicate is fitted under the point fit's box, floor, submodel, drift and gate; with block as long as
+    the run the refit returns the point fit wherever that is a minimum of the refit's objective.
+    Returns (boot, block): boot[r][b] is (a, b, k, h, sel, m), m the fitted slope (exactly 0 without drift)."""
     X, Y, off, R = _runs(x, y)
     fit = [list(row) for row in fit]
     F = [float(v) for row in fit for v in row[:7]]
@@ -925,9 +981,31 @@ def k4_boot(x, y, fit, box, gev=None, B=400, seed=4207, block=0, maxit=800, drif
     if len(F) != 7 * R or len(box) != R or len(g) != R:
         raise ValueError("fit, box and gev must have one row per run")
     dr = _drift(drift, fit, R)
+    bx = [[float(v) for v in r] for r in box]
+    if any(len(r) != 4 for r in bx) or B < 1 or block < 0:
+        raise ValueError("box rows of four, B >= 1, block >= 0")
+    hfl = [r[2] for r in bx]
+    gb = [bool(v) for v in g]
+    fl = [float(v) for v in floors]
+    if gate is True:
+        if any(len(row) < 14 for row in fit):
+            raise ValueError("with gate=True fit must be rows of k4_fit, with h_floor")
+        if len(fl) < 1 or not all(_math.isfinite(v) for v in fl):
+            raise ValueError("floors must be finite")
+        hfl = [float(row[12]) for row in fit]
+        if any(not e and v not in fl for e, v in zip(gb, hfl)):
+            raise ValueError("with gate=True every h_floor of a free fit must be one of floors")
+        if any(v >= min(r[3] for r in bx) for v in fl):
+            raise ValueError("every floor must be below the upper bound on h")
+        hfl = [r[2] if e else v for e, v, r in zip(gb, hfl, bx)]
+        gv = [2] * R
+    else:
+        gv = [_gate(gate)] * R
+        fl = [0.0]
     bl = (_ct.c_int * R)(); out = (_ct.c_double * (6 * B * R))()
-    _lib.arcbt_k4_boot(_vec(X), _vec(Y), _iv(off), _i(R), _vec(F), _vec([v for r in box for v in r]),
-                       _iv([int(bool(v)) for v in g]), _iv(dr), _i(_gate(gate)), _i(B), _iv(_seeds(seed, R)),
+    _lib.arcbt_k4_boot(_vec(X), _vec(Y), _iv(off), _i(R), _vec(F), _vec([v for r in bx for v in r]),
+                       _iv([int(v) for v in gb]), _iv(dr), _iv(gv), _vec(hfl), _vec(fl), _i(len(fl)), _i(B),
+                       _iv(_seeds(seed, R)),
                        _i(block), _i(maxit), bl, out)
     return [_rows(r, 6) for r in _rows(list(out), 6 * B)], list(bl)
 
@@ -954,10 +1032,10 @@ def k4eq_boot(x, y, fit, locus=None, bounds=(-0.98, 0.95, -60.0, 4.0), B=400, se
                          _i(it2), _i(_gate(gate)), _iv(dr), bl, out)
     return [_rows(r, 5) for r in _rows(list(out), 5 * B)], list(bl)
 
-_lib.arck4_mv_boot.argtypes = [_dp, _dp, _ip, _dp, _ip, _ip, _dp, _ip, _ip, _ip, _ip, _ip, _dp, _dp, _dp]
+_lib.arck4_mv_boot.argtypes = [_dp, _dp, _ip, _dp, _ip, _ip, _dp, _ip, _ip, _ip, _ip, _ip, _ip, _dp, _dp, _dp]
 def k4_mv_boot(x, y, cut=float("-inf"), B=50, seed=4207, bounds=(-0.98, 0.95, 0.0, 4.0),
                maxit=1500, drift=False, endrule="tukey", arcstarts="multi", arcquad="quantile",
-               full=False):
+               full=False, lsgate="both"):
     """The fitting-method multiverse of one induction run: eight admissible pipelines under one
     moving-block residual bootstrap, all in the shared C back end. Same pipelines, replicate
     policy and per-replicate splitmix64 streams as the R front; byte-identical output whatever
@@ -966,11 +1044,15 @@ def k4_mv_boot(x, y, cut=float("-inf"), B=50, seed=4207, bounds=(-0.98, 0.95, 0.
     readings (None when B == 0). drift: med9-LS, med21-LS and arc carry the linear drift too.
     endrule: of every running median of the call (k4_runmed). arcstarts: "multi" fits the arc pipeline
     from several starts, "single" as 0.4.0 (see the R help page). arcquad: "quantile" or the "gl" rule
-    of 0.4.0 for its band lengths. endrule="truncated", arcstarts="single", arcquad="gl" reproduces 0.4.0. full=True returns (a_pt, A, arc_fit), arc_fit the point fit of
-    the arc pipeline (g0, g1, mu, sg, k, h, obj, m)."""
+    of 0.4.0 for its band lengths. lsgate: the rule on physical fits of the least-squares pipelines, "both"
+    (point fits and replicates), "point" (point fits only, the rule up to 0.4.1) or "none"; see the R help
+    page. endrule="truncated", arcstarts="single", arcquad="gl", lsgate="point" reproduces 0.4.0. full=True
+    returns (a_pt, A, arc_fit), arc_fit the point fit of the arc pipeline (g0, g1, mu, sg, k, h, obj, m)."""
     import math
     if arcstarts not in ("multi", "single"):
         raise ValueError("arcstarts must be 'multi' or 'single'")
+    if lsgate not in ("both", "point", "none"):
+        raise ValueError("lsgate must be 'both', 'point' or 'none'")
     n = len(x)
     if len(y) != n or len(bounds) != 4 or B < 0 or not all(math.isfinite(float(v)) for v in list(x) + list(y)):
         raise ValueError("k4_mv_boot: x and y finite and of one length, bounds of four, B >= 0")
@@ -981,7 +1063,7 @@ def k4_mv_boot(x, y, cut=float("-inf"), B=50, seed=4207, bounds=(-0.98, 0.95, 0.
                        _d1(cut if math.isfinite(cut) else -1e300),   # as R: a non-finite cut excises nothing
                        _i(B), _i(seed), _vec(bounds), _i(maxit),
                        _i(int(bool(drift))), _i(_endrule(endrule)), _i(int(arcstarts == "multi")),
-                       _i(_quad(arcquad)),
+                       _i(_quad(arcquad)), _i({"none": 0, "point": 1, "both": 2}[lsgate]),
                        a_pt, A, af)
     rows = [list(A[r * 8:(r + 1) * 8]) for r in range(B)] if B > 0 else None
     return (list(a_pt), rows, list(af)) if full else (list(a_pt), rows)
@@ -1091,11 +1173,19 @@ def icc_oneway(y, g):
     constant k0 = (N - sum n_i^2 / N) / (G - 1), not by the mean group size. A negative
     between-group variance estimate is truncated at zero.
     """
+    import math
+    if len(y) != len(g):
+        raise ValueError("y and g must have one length")
+    keep = [i for i, v in enumerate(y) if math.isfinite(float(v))]   # as R: non-finite y dropped first
+    y = [float(y[i]) for i in keep]
+    g = [g[i] for i in keep]
     lab = {}
     gi = []
     for v in g:
+        if v is None or (isinstance(v, float) and math.isnan(v)):
+            raise ValueError("missing group label")                   # as R
         if v not in lab:
-            lab[v] = len(lab)
+            lab[v] = len(lab)                                         # first appearance, as R since 0.4.1
         gi.append(lab[v])
     n = len(y)
     out = (_ct.c_double * 3)()

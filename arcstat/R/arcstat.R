@@ -1467,17 +1467,29 @@ eq_E_sweep <- function(alpha, betas){
 #' only when its point fit succeeded; with \code{"single"}, as in 0.4.0, whenever the \code{med9-LS} point
 #' fit succeeded.
 #'
-#' Other rules. The point fits of the least-squares pipelines take the lowest physical minimum of the start
-#' grid (\code{g1 > 0} and the tangent reading inside the data) and fall back to the lowest minimum when
-#' none is physical; their replicates are local refits without that rule. The default \code{bounds} has
+#' The rule on physical fits (\code{lsgate}). A fit is physical when \code{g1 > 0} and its tangent reading
+#' lies between 0 and the largest \code{x} of the points it was fitted to. With \code{lsgate = "both"} (the
+#' default) the point fits of the variable-projection pipelines (\code{LS} and its \eqn{h = 0} submodel,
+#' \code{GEV-LS}, \code{transient-excised}, \code{grid-odd}, \code{grid-even}, and \code{med9-LS} and
+#' \code{med21-LS} when \code{drift = TRUE}) take the lowest physical minimum of the start grid, and the lowest
+#' minimum when none is physical; a replicate refit of these pipelines starts at its point fit, is kept when
+#' it is physical, and otherwise is refitted by the point fit's own rule from the whole start grid (the lower
+#' of the two fits is kept when neither is physical). Point fits and replicates are therefore made under one
+#' rule. \code{lsgate = "point"} applies the rule to the point fits only, the replicates being local refits
+#' without it; that was the only rule up to 0.4.1, and it lets a replicate of a physical point fit be
+#' unphysical. \code{lsgate = "none"} takes the lowest minimum everywhere. Without drift \code{med9-LS} and
+#' \code{med21-LS} are fitted with \code{g1 > 0} imposed and no rule on the reading, at the point fit and in
+#' the replicates alike, whatever \code{lsgate}; the arc pipeline has no rule on physical fits.
+#'
+#' Other rules. The default \code{bounds} has
 #' \eqn{h \ge 0}, so by default \eqn{h} is searched on one side of zero only; pass a box with
 #' \eqn{h_{lo} < 0} (as \code{k4_fit} does by default) to search both. \code{transient-excised},
 #' \code{grid-odd} and \code{grid-even} are \code{NaN} when 30 or fewer points remain, and no replicate is
 #' drawn (all of \code{A} is \code{NaN}) when the free \code{LS} point fit fails.
 #'
-#' Reproducing 0.4.0: \code{endrule = "truncated", arcstarts = "single", arcquad = "gl"} gives the
-#' result of \code{k4_mv_boot} of arcstat 0.4.0 to the last bit (the end rule then also places the start
-#' grid, as it did in 0.4.0).
+#' Reproducing 0.4.0: \code{endrule = "truncated", arcstarts = "single", arcquad = "gl", lsgate = "point"}
+#' gives the result of \code{k4_mv_boot} of arcstat 0.4.0 to the last bit (the end rule then also places the
+#' start grid, as it did in 0.4.0).
 #'
 #' @param x,y the logged curve (finite)
 #' @param cut transient cutoff in the units of \code{x}; \code{-Inf} excises nothing
@@ -1493,6 +1505,8 @@ eq_E_sweep <- function(alpha, betas){
 #' @param arcstarts \code{"multi"} or \code{"single"}: how the arc pipeline is started (above).
 #' @param arcquad integration of the model band lengths of the arc pipeline, \code{"quantile"} or the
 #'   \code{"gl"} rule of 0.4.0 (see \code{\link{k4_band_model}}).
+#' @param lsgate \code{"both"}, \code{"point"} or \code{"none"}: the rule on physical fits of the
+#'   least-squares pipelines, at the point fits and in the replicates (above).
 #' @return \code{list(a_pt, A, arc_fit)}: the eight named point estimates, the \code{B} by eight
 #'   matrix of replicate readings (\code{NULL} when \code{B = 0}), and the point fit of the arc pipeline,
 #'   \code{c(g0, g1, mu, sg, k, h, obj, m)} (\code{obj} its objective, \code{m} its drift slope).
@@ -1508,15 +1522,17 @@ eq_E_sweep <- function(alpha, betas){
 k4_mv_boot <- function(x, y, cut = -Inf, B = 50L, seed = 4207L,
                        bounds = c(-0.98, 0.95, 0, 4), maxit = 1500L, drift = FALSE,
                        endrule = c("tukey", "median", "keep", "truncated"),
-                       arcstarts = c("multi", "single"), arcquad = c("quantile", "gl")){
+                       arcstarts = c("multi", "single"), arcquad = c("quantile", "gl"),
+                       lsgate = c("both", "point", "none")){
   .arc_sync_threads()
   arcstarts <- match.arg(arcstarts)
+  lsg <- c(none = 0L, point = 1L, both = 2L)[[match.arg(lsgate)]]
   n <- length(x); stopifnot(length(y) == n, B >= 0, length(bounds) == 4L,
                             all(is.finite(x)), all(is.finite(y)))
   r <- .C("arck4_mv_boot", as.double(x), as.double(y), as.integer(n),
           as.double(if (is.finite(cut)) cut else -1e300), as.integer(B),
           as.integer(seed), as.double(bounds), as.integer(maxit), as.integer(drift),
-          .endrule_code(endrule), as.integer(arcstarts == "multi"), .quad_code(arcquad),
+          .endrule_code(endrule), as.integer(arcstarts == "multi"), .quad_code(arcquad), lsg,
           a_pt = double(8), A = double(max(1L, B) * 8), arcfit = double(8))
   meth <- c("LS", "med9-LS", "med21-LS", "arc", "GEV-LS", "transient-excised",
             "grid-odd", "grid-even")
@@ -1613,7 +1629,9 @@ k4_band_trop_mean <- function(x, theta, sigma, breaks) {
 #' A negative between-group variance estimate is truncated at zero, the usual convention.
 #'
 #' @param y numeric observations.
-#' @param g grouping vector; coerced with \code{factor}, so any labels will do.
+#' @param g grouping vector; coerced with \code{factor}, so any labels will do. Groups are numbered in
+#'   order of first appearance. Observations with a non-finite \code{y} are dropped first; a missing label
+#'   among the rest is an error.
 #' @return named numeric vector: \code{icc}, \code{sd_within}, \code{sd_between}.
 #' @examples
 #' ## replicate runs on the same specimen agree more closely than runs on different specimens
@@ -1623,7 +1641,11 @@ k4_band_trop_mean <- function(x, theta, sigma, breaks) {
 #' @export
 k4_icc <- function(y, g) {
   ok <- is.finite(y)
-  y  <- as.double(y[ok]); g <- factor(g[ok])
+  ## groups numbered in order of first appearance, as the Python front numbers them, so the two fronts
+  ## sum in the same order and agree to the last bit (up to 0.4.1 R numbered them in sorted order)
+  y  <- as.double(y[ok]); g <- g[ok]
+  if (anyNA(g)) stop("missing group label")
+  g <- factor(g, levels = unique(g))
   out <- .C("arcvc_icc_oneway", y, as.integer(as.integer(g) - 1L),
             as.integer(length(y)), as.integer(nlevels(g)), out = double(3))$out
   stats::setNames(out, c("icc", "sd_within", "sd_between"))
@@ -1687,29 +1709,68 @@ arcc_exact_ci <- function(theta, cgrid = seq(0, arcc_c3max(), length.out = 81), 
        excludes_uniform = !is.na(o[1]) && o[1] > 0)
 }
 
-#' Goodness of fit of a fitted circular arc-length member
+#' Goodness of fit of a circular arc-length member
 #'
-#' The probability-integral transform through the fitted member sends the sample to uniform under the
-#' hypothesis, so the reference law of the arc-length spacings statistic is distribution-free and the
-#' Monte Carlo p-value is exact in level for any number of reference draws.
+#' The statistic is the arc length of the spacings of the probability-integral transform of the angles
+#' through a member \code{(c3, mu)} of the order-three family; large values are evidence against the
+#' member. What the p-value means depends on where the member comes from.
+#'
+#' \code{calibrate = "fixed"} refers the statistic to its law under uniform data. That is its exact law
+#' when the data follow the member given, so for a member fixed before the data were seen the Monte Carlo
+#' p-value is exact in level for every \code{n} and every \code{B}: \eqn{P(p \le \alpha) \le \alpha}, with
+#' equality when \eqn{\alpha(B+1)} is a whole number (Dwass, 1957). It is NOT exact for a member fitted to
+#' the same data, as by \code{\link{fit_arccirc}}, and its error has no fixed sign. The transform through a
+#' fitted member is closer to uniform than through the true one, which makes the test conservative; but
+#' the sign of \code{c3} is fitted from the phase of the second trigonometric moment and is unreliable below
+#' a few thousand observations, and a fit of the wrong sign is the mirror image of the law, which the test
+#' rejects. In a study of 2000 samples per member (\code{B = 199}, \code{nodes = 512}) the rejection rate at the
+#' 5 per cent level was 3.4 to 4.1 per cent for \eqn{|c_3| \le 0.4} and \eqn{n} of 50 and 100, 5.8 per cent at
+#' \eqn{c_3 = 0.6} with \eqn{n = 300}, and 39 per cent at \eqn{c_3 = 0.9} with \eqn{n = 100}. Up to version 0.4.1 this page claimed
+#' exactness for the fitted member as well.
+#'
+#' \code{calibrate = "parametric"} is for the member fitted by \code{\link{fit_arccirc}}: each reference
+#' sample is drawn from the fitted member, fitted again by \code{fit_arccirc} (with the same \code{nodes}),
+#' and transformed through its own fit, so that the estimation, sign included, is repeated inside the
+#' reference law (the parametric bootstrap). The fit is equivariant under rotation and the statistic
+#' invariant, so the reference law does not depend on \code{mu}; it depends on \code{c3}, which is replaced by
+#' its estimate. The p-value is therefore not exact. In the same study its rejection rate at the 5 per cent
+#' level was 5.0 per cent at \eqn{c_3 = 0} and between 2.2 and 3.5 per cent at \eqn{c_3} of 0.2 to 0.9 (n of
+#' 50 to 300): it was never above the nominal level, and it is conservative where the sign of \code{c3} is
+#' poorly determined. \code{fit} must be \code{fit_arccirc(theta, nodes)}; it is recomputed and checked. Each
+#' reference sample draws from its own splitmix64 stream, so the result does not depend on the number of
+#' threads.
 #'
 #' @param theta angles in radians
-#' @param fit a fitted object from \code{fit_arccirc}, supplying the member through which the
-#'   probability-integral transform is taken
+#' @param fit the member: a list with \code{c3} and \code{mu}, such as the result of
+#'   \code{fit_arccirc}
 #' @param B reference draws
-#' @param seed seed for the splitmix64 stream, so a run reproduces exactly
-#' @return A list of two numbers. \code{stat} is the observed arc-length spacings statistic of the
-#'   angles after the probability-integral transform through the fitted member, and \code{p} is its
-#'   Monte Carlo p-value against the distribution-free reference law. Because the transform sends
-#'   the sample to uniform under the hypothesis, the p-value is exact in level for any \code{B}.
+#' @param seed seed for the splitmix64 streams, so a run reproduces exactly
+#' @param calibrate \code{"fixed"} (the default, and the only rule up to 0.4.1) or \code{"parametric"}
+#'   (above)
+#' @param nodes the \code{nodes} of the \code{fit_arccirc} call that made \code{fit}; used by
+#'   \code{"parametric"} only
+#' @return A list. \code{stat} is the observed statistic and \code{p} its Monte Carlo p-value; with
+#'   \code{"parametric"} also \code{c3} and \code{mu}, the fit the data were transformed through.
 #' @examples
 #' th <- rarccirc(200, arccirc(0.4, 0.3))
-#' arcc_gof(th, fit_arccirc(th), B = 99L)
+#' arcc_gof(th, list(c3 = 0.4, mu = 0.3), B = 99L)          # a member fixed in advance: exact
+#' arcc_gof(th, fit_arccirc(th, nodes = 512L), B = 99L, calibrate = "parametric", nodes = 512L)
 #' @export
-arcc_gof <- function(theta, fit, B = 999L, seed = 4207L){
-  o <- .C(C_arcc_gof, as.double(theta), as.integer(length(theta)), as.double(fit$c3),
-          as.double(fit$mu), as.integer(B), as.integer(seed), out = double(2))$out
-  list(stat = o[1], p = o[2])
+arcc_gof <- function(theta, fit, B = 999L, seed = 4207L, calibrate = c("fixed", "parametric"),
+                     nodes = 4096L){
+  calibrate <- match.arg(calibrate)
+  stopifnot(length(theta) >= 2L, all(is.finite(theta)), B >= 1L)
+  if (calibrate == "fixed") {
+    o <- .C(C_arcc_gof, as.double(theta), as.integer(length(theta)), as.double(fit$c3),
+            as.double(fit$mu), as.integer(B), as.integer(seed), out = double(2))$out
+    return(list(stat = o[1], p = o[2]))
+  }
+  .arc_sync_threads()
+  o <- .C(C_arcc_gof_pb, as.double(theta), as.integer(length(theta)), as.integer(B),
+          as.integer(seed), as.integer(nodes), out = double(4))$out
+  if (!isTRUE(all.equal(c(o[3], o[4]), c(fit$c3, fit$mu), tolerance = 1e-10)))
+    stop("calibrate = \"parametric\" needs fit = fit_arccirc(theta, nodes) for these theta and nodes")
+  list(stat = o[1], p = o[2], c3 = o[3], mu = o[4])
 }
 
 ## ================= threads ============================================================
@@ -1819,11 +1880,15 @@ k4_locus_k <- function(h)
 #' @param it1,it2 Levenberg--Marquardt steps per start, and for the best starts.
 #' @param keep how many distinct best starts of each run are carried to convergence.
 #' @return a list: \code{fit}, a matrix with one row per run and columns \code{g0, m, g1, mu, sigma,
-#'   k, h, rss, a, b} and \code{piece} (the table piece chosen; for the whole locus, which is
-#'   searched from both sides of zero, 1 for \eqn{h\le 0} and 2 for \eqn{h\ge 0}); \code{a} and
-#'   \code{b} are the two readings of the fitted shape, whatever the sign of \code{g1}; and
-#'   \code{pieces}, the best fit on every piece in the same columns (runs by columns by pieces), from
-#'   which a caller can take the best one that is acceptable on other grounds.
+#'   k, h, rss, a, b} and \code{piece} (the table piece chosen; for the whole locus 1 where the fitted
+#'   \eqn{h < 0} and 2 where \eqn{h \ge 0}); \code{a} and \code{b} are the two readings of the fitted
+#'   shape, whatever the sign of \code{g1}; and \code{pieces}, the best fit on every piece in the same
+#'   columns (runs by columns by pieces), from which a caller can take the best one that is acceptable on
+#'   other grounds. The whole locus is searched from starts on both sides of zero, and a search may end on
+#'   the other side; its two pieces are the best fit found with \eqn{h < 0} and the best found with
+#'   \eqn{h \ge 0} (\code{NaN} where every fit found lies on the other side), labelled as \code{fit} is,
+#'   with and without \code{gate}. (Up to 0.4.1, without \code{gate}, they were labelled by the side the
+#'   search started from.)
 #' @examples
 #' x <- seq(0, 20, length.out = 150)
 #' y <- 1 + 0.2 * x + 300 * k4_cdf(x, 9, 2, k4_locus_k(0.2), 0.2) + sin(4321 * seq_along(x))
@@ -1932,6 +1997,25 @@ bc_host_fit <- function(x, y, curve = NULL, it1 = 15L, it2 = 200L, keep = 6L, ep
 #' without one.) The box, bounds, locus and gate cannot be read off the fit and must be passed as they
 #' were given to the point fit.
 #'
+#' A point fit made by \code{\link{k4_fit}} with \code{gate = TRUE} is the best fit at the first of its
+#' \code{floors} (lower bounds on \eqn{h}, deepest first) at which that fit is physical, or the fit at the last
+#' floor if it is physical at none. Pass \code{gate = TRUE} with the \code{bounds} of that fit as \code{box},
+#' its \code{floors}, and its whole matrix as \code{fit}, whose column \code{h_floor} gives the floor each run
+#' was accepted at. A replicate then follows the same rule from that floor on: its free refit is made with
+#' \eqn{h} at least the point fit's floor and kept if physical, and otherwise remade with each later floor in
+#' turn (the start clamped into the new box); the first physical refit is kept, and the refit at the last
+#' floor if none is. The floors before the point fit's own, rejected on the data, are not revisited, so a
+#' replicate is never fitted below the floor of its point fit. As in \code{k4_fit}, a submodel fit (\eqn{h} held
+#' at zero) is made in \code{box} itself. With either gate the \eqn{h = 0} refit counts for \code{sel} only if it
+#' is physical, the rule by which \code{k4_fit} chooses the submodel with a gate.
+#'
+#' With \code{block} as long as the run a replicate is the data themselves, and its refit starts at the point
+#' fit under the point fit's settings, so it returns the point fit, for every gate, wherever the point fit is
+#' a minimum of the refit's objective. The refit is a Nelder--Mead search and the fit of \code{k4_fit} a
+#' Levenberg--Marquardt one: where \code{k4_fit} stops on a ridge along which the sum of squares still falls
+#' towards an infimum (unphysical fits with the support far before the data, typically without a tangent
+#' reading), the refit continues down the ridge.
+#'
 #' The block length is the first lag at which the residual autocorrelation is inside
 #' \eqn{\pm 2/\sqrt n} (at least 2; \eqn{n^{1/3}} if none of the first 200 is); \code{block = 1}
 #' resamples singly and any larger value fixes the length.
@@ -1945,6 +2029,8 @@ bc_host_fit <- function(x, y, curve = NULL, it1 = 15L, it2 = 200L, keep = 6L, ep
 #' @param drift logical, one per run or one for all: the point fit carries the drift \eqn{m x}.
 #'   \code{NULL} (the default) takes it from the fit, \code{FALSE} where \code{m} is exactly zero. A run
 #'   given \code{FALSE} whose fit has a nonzero slope is an error.
+#' @param floors for \code{k4_boot} with \code{gate = TRUE}, the \code{floors} of the \code{k4_fit} call that
+#'   made \code{fit} (above); not used otherwise.
 #' @param B replicates.
 #' @param seed one seed per run, or one for all, in which case run \eqn{r} uses \code{seed + r - 1}.
 #' @param block 0 for the block length of the residual autocorrelation, 1 for single resampling, or
@@ -1954,9 +2040,10 @@ bc_host_fit <- function(x, y, curve = NULL, it1 = 15L, it2 = 200L, keep = 6L, ep
 #' @param gate the rule of the point fit. For \code{k4eq_boot}, \code{"best"} keeps a constrained
 #'   replicate only if its refit ends at an interior physical minimum: on the whole locus a local search
 #'   from the fitted point, with a tabulated locus the lowest interior physical minimum over the nodes of
-#'   the piece (a profile, not a local search); for \code{k4_boot}, \code{"best"} keeps a replicate only if its refit is physical
-#'   (\code{g1 > 0} and the tangent reading between 0 and \code{max(x)}). The others are \code{NaN}.
-#'   Pass \code{"best"} when the point fit was made with \code{gate = "best"}.
+#'   the piece (a profile, not a local search). For \code{k4_boot}, \code{FALSE}, \code{TRUE} or
+#'   \code{"best"}, as given to \code{\link{k4_fit}}: \code{"best"} keeps a replicate only if its refit is
+#'   physical (\code{g1 > 0} and the tangent reading between 0 and \code{max(x)}), the others being \code{NaN};
+#'   \code{TRUE} is the floor rule described above. Pass the gate the point fit was made with.
 #' @return a list: \code{boot}, an array of \code{B} rows by columns by runs. The columns are the two
 #'   readings \code{a} and \code{b}, the fitted \code{k} and \code{h}, and for \code{k4_boot} also
 #'   \code{sel}, 1 if \eqn{n\log(rss_0/rss)-2<0} would choose \eqn{h=0} on that replicate and
@@ -1972,7 +2059,7 @@ bc_host_fit <- function(x, y, curve = NULL, it1 = 15L, it2 = 200L, keep = 6L, ep
 #' b$boot[, c("a", "b"), 1]
 #' @export
 k4_boot <- function(x, y, fit, box, gev = NULL, B = 400L, seed = 4207L, block = 0L, maxit = 800L,
-                    drift = NULL, gate = FALSE) {
+                    drift = NULL, gate = FALSE, floors = c(-60, -8, -3, -1.2, -0.5, 0)) {
   d <- .arc_runs(x, y)
   fm <- as.matrix(fit)
   stopifnot(nrow(fm) == d$R, ncol(fm) >= 7L)
@@ -1982,10 +2069,24 @@ k4_boot <- function(x, y, fit, box, gev = NULL, B = 400L, seed = 4207L, block = 
   box <- if (is.matrix(box)) box else matrix(box, 1L)
   if (nrow(box) == 1L) box <- box[rep(1L, d$R), , drop = FALSE]
   stopifnot(ncol(box) == 4L, nrow(box) == d$R, B >= 1L, block >= 0L)
+  bx <- matrix(as.double(box), d$R)
+  hfl <- bx[, 3L]
+  gv <- rep_len(as.logical(gev), d$R)
+  fl <- as.double(floors)
+  if (isTRUE(gate)) {
+    ## the floor of each point fit, as k4_fit(gate = TRUE) returns it; the rule goes on from there
+    if (!("h_floor" %in% colnames(fm))) stop("with gate = TRUE `fit` must carry the column h_floor of k4_fit")
+    stopifnot(length(fl) >= 1L, all(is.finite(fl)))
+    hfl <- as.double(fm[, "h_floor"])
+    if (any(!gv & !(hfl %in% fl))) stop("with gate = TRUE every h_floor of a free fit must be one of `floors`")
+    if (any(fl >= min(bx[, 4L]))) stop("every floor must be below the upper bound on h")
+    hfl[gv] <- bx[gv, 3L]
+    g <- rep(2L, d$R)
+  } else { g <- rep(.arc_gate(gate), d$R); fl <- 0 }
   .arc_sync_threads()
-  r <- .C(C_arcbt_k4_boot, d$X, d$Y, d$off, d$R, as.double(t(fit)), as.double(t(box)),
-          as.integer(rep_len(as.logical(gev), d$R)), dr, .arc_gate(gate), as.integer(B), .arc_seeds(seed, d$R),
-          as.integer(block), as.integer(maxit), bl = integer(d$R),
+  r <- .C(C_arcbt_k4_boot, d$X, d$Y, d$off, d$R, as.double(t(fit)), as.double(t(bx)),
+          as.integer(gv), dr, as.integer(g), as.double(hfl), fl, length(fl), as.integer(B),
+          .arc_seeds(seed, d$R), as.integer(block), as.integer(maxit), bl = integer(d$R),
           out = double(6 * B * d$R), NAOK = TRUE)
   list(boot = .arc_bootarr(r$out, B, d$R, c("a", "b", "k", "h", "sel", "m"), d$names), block = r$bl)
 }

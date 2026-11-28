@@ -115,7 +115,7 @@ test_that("k4_fit_nalr: 0.4.0 settings reproduce 0.4.0, and several starts keep 
 test_that("k4_mv_boot with the 0.4.0 settings reproduces 0.4.0 to the last bit", {
   f <- readRDS(test_path("fixtures", "arcstat040.rds"))
   m <- k4_mv_boot(f$mv$x, f$mv$y, cut = 1, B = 3L, seed = 4207L, bounds = c(-0.98, 0.95, -60, 4), maxit = 300L,
-                  drift = TRUE, endrule = "truncated", arcstarts = "single", arcquad = "gl")
+                  drift = TRUE, endrule = "truncated", arcstarts = "single", arcquad = "gl", lsgate = "point")
   expect_identical(m$a_pt, f$mv$out$a_pt)
   expect_identical(m$A, f$mv$out$A)
 })

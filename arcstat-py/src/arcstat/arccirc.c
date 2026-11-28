@@ -708,23 +708,31 @@ void arcc_exact_ci(const double *theta, const int *np, const int *Bp, const int 
     out[0] = lo; out[1] = hi;
 }
 
-/* entry: goodness of fit of a fitted member, by the arc-length spacings statistic of the
- * programme's own test. The probability-integral transform through the fitted member sends the
- * sample to uniform under the hypothesis, so the reference law is DISTRIBUTION-FREE: the reference
- * draws are uniforms, whatever the fitted shape. out[0] = statistic, out[1] = Monte Carlo p-value,
- * exact in level for any B by the same argument as the interval above. */
+/* the arc-length spacings statistic of the probability-integral transform of theta through the member
+ * (c3, mu); u and w are work space of n */
+static double arcc_pit_stat(const double *theta, int n, double c3, double mu, double *u, double *w) {
+    for (int i = 0; i < n; i++) {
+        double v = (theta[i] - mu) / ARCC_TWOPI;        /* undo the rotation, then invert Q */
+        v -= floor(v);
+        u[i] = arcc_Qinv(v, c3);
+    }
+    return arcc_stat(u, n, 1, w);
+}
+/* entry: goodness of fit of a GIVEN member, by the arc-length spacings statistic of the programme's own
+ * test. The probability-integral transform through the member sends the sample to uniform under the
+ * hypothesis that the data follow THAT member, so the reference law is distribution-free: the reference
+ * draws are uniforms, whatever the shape. out[0] = statistic, out[1] = Monte Carlo p-value, exact in
+ * level for any B (Dwass 1957) when the member is fixed in advance. When the member is fitted to the
+ * same data it is not exact, and the error has no fixed sign: estimation pulls the transform towards
+ * uniform (conservative), while a fitted c3 of the wrong sign, common below a few thousand points, is
+ * the mirror image of the law (liberal). arcc_gof_pb calibrates that case. */
 void arcc_gof(const double *theta, const int *np, const double *c3p, const double *mup,
               const int *Bp, const int *seedp, double *out) {
     const int n = *np, B = *Bp;
     double *u = (double *)malloc((size_t)n * sizeof(double));
     double *w = (double *)malloc((size_t)n * sizeof(double));
     if (!u || !w) { free(u); free(w); out[0] = out[1] = 0.0 / 0.0; return; }
-    for (int i = 0; i < n; i++) {
-        double v = (theta[i] - *mup) / ARCC_TWOPI;      /* undo the rotation, then invert Q */
-        v -= floor(v);
-        u[i] = arcc_Qinv(v, *c3p);
-    }
-    const double tobs = arcc_stat(u, n, 1, w);
+    const double tobs = arcc_pit_stat(theta, n, *c3p, *mup, u, w);
     unsigned long long st = arcc_seed(*seedp, 0);
     int ge = 0;
     for (int b = 0; b < B; b++) {
@@ -734,4 +742,46 @@ void arcc_gof(const double *theta, const int *np, const double *c3p, const doubl
     out[0] = tobs;
     out[1] = (1.0 + ge) / (B + 1.0);
     free(u); free(w);
+}
+
+/* entry: goodness of fit of the member FITTED by arcc_fit3, calibrated by the parametric bootstrap. The
+ * data are fitted (nodes as arcc_fit3) and transformed through the fit; each of the B reference samples
+ * is drawn from the fitted member, fitted again by the same estimator and transformed through its own
+ * fit, so the estimation is repeated inside the reference law. The fit is equivariant under rotation
+ * and the statistic is rotation invariant, so the reference law does not depend on mu; it depends on c3,
+ * which is replaced by its estimate. The p-value is therefore not exact; in simulation it was at the
+ * nominal level at c3 = 0 and conservative where the sign of c3 is poorly determined, never liberal
+ * (see the R help page for the numbers). Reference sample b draws from its own splitmix64 stream
+ * (seed, b), so the result does not depend on the thread count. out: statistic, p-value, fitted c3, mu. */
+void arcc_gof_pb(const double *theta, const int *np, const int *Bp, const int *seedp, const int *nodesp,
+                 double *out) {
+    const int n = *np, B = *Bp;
+    double f[4];
+    out[0] = out[1] = out[2] = out[3] = 0.0 / 0.0;
+    double *u = (double *)malloc((size_t)n * sizeof(double));
+    double *w = (double *)malloc((size_t)n * sizeof(double));
+    if (!u || !w) { free(u); free(w); return; }
+    arcc_fit3(theta, np, nodesp, f);
+    const double c3 = f[1], mu = f[0];
+    const double tobs = arcc_pit_stat(theta, n, c3, mu, u, w);
+    free(u); free(w);
+    out[0] = tobs; out[2] = c3; out[3] = mu;
+    int ge = 0, bad = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic) reduction(+:ge, bad) num_threads(arc_threads())
+#endif
+    for (int b = 0; b < B; b++) {
+        double *tb = (double *)malloc((size_t)n * sizeof(double));
+        double *ub = (double *)malloc((size_t)n * sizeof(double));
+        double *wb = (double *)malloc((size_t)n * sizeof(double));
+        if (!tb || !ub || !wb) { free(tb); free(ub); free(wb); bad++; continue; }
+        unsigned long long st = arcc_seed(*seedp, b);
+        for (int i = 0; i < n; i++) ub[i] = arcc_unif(&st);
+        arcc_rand3(ub, np, &c3, &mu, tb);
+        double fb[4];
+        arcc_fit3(tb, np, nodesp, fb);
+        if (arcc_pit_stat(tb, n, fb[1], fb[0], ub, wb) >= tobs) ge++;
+        free(tb); free(ub); free(wb);
+    }
+    if (!bad) out[1] = (1.0 + ge) / (B + 1.0);
 }

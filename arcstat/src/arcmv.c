@@ -107,23 +107,43 @@ static double mv_read_a(const double *vout) {
   return isfinite(r[0]) ? r[0] : NAN;
 }
 
+/* a varpro fit o (g0, m, g1, mu, sigma, k, h, rss) is physical if it rises and its tangent reading lies in
+ * [0, max x], the rule of bt_physical */
+static int mv_phys(const double *o, const double *x, int n) {
+  if (!(isfinite(o[7]) && o[7] < 1e11 && o[2] > 0.0)) return 0;
+  double a = mv_read_a(o), m = x[0];
+  for (int i = 1; i < n; i++) if (x[i] > m) m = x[i];
+  return isfinite(a) && a >= 0.0 && a <= m;
+}
+/* the rule on physical fits of the least-squares pipelines (lsgate): MV_GATE_BOTH, a point fit takes the
+ * lowest physical minimum of the start grid (the lowest of all if none is physical) and a replicate keeps
+ * its local refit if that is physical and otherwise is refitted by the point fit's rule from the whole
+ * start grid, keeping the lower of the two fits if neither is physical; MV_GATE_POINT, the rule at the
+ * point fit only (0.4.0 and 0.4.1); MV_GATE_NONE, the lowest minimum everywhere. */
+enum { MV_GATE_NONE = 0, MV_GATE_POINT = 1, MV_GATE_BOTH = 2 };
 /* one start (a replicate): a local search from it; more (a point fit): the start grid, by the batched
  * Levenberg-Marquardt search. o as arck4_fit_varpro */
 static int mv_vp(const double *x, const double *y, int n, const double *st, int ns, int maxit,
-                 const double *bounds, double hfix, double *o) {
+                 const double *bounds, double hfix, int gate, double *o) {
   for (int i = 0; i < 8; i++) o[i] = NAN;
   if (ns < 1) return 0;
-  if (ns > 1) return arcbt_k4one(x, y, n, bounds, hfix, o);   /* a point fit: the whole start grid */
+  if (ns > 1) return arcbt_k4one(x, y, n, bounds, hfix, gate != MV_GATE_NONE, o);   /* a point fit: the whole start grid */
   arck4_fit_varpro(x, y, &n, st, &ns, &maxit, bounds, &hfix, o);
-  return isfinite(o[7]) && o[7] < 1e11;
+  int ok = isfinite(o[7]) && o[7] < 1e11;
+  if (gate == MV_GATE_BOTH && !mv_phys(o, x, n)) {
+    double g[8];
+    int gok = arcbt_k4one(x, y, n, bounds, hfix, 1, g);
+    if (gok && (mv_phys(g, x, n) || !ok || g[7] < o[7])) { memcpy(o, g, sizeof g); ok = 1; }
+  }
+  return ok;
 }
 /* pipeline 1/6/7/8: free fit vs GEV submodel, decided as the paper's primary fit decides. of and og
  * receive the two fits, from which the replicates of this pipeline start. */
 static double mv_fit_sel(const double *x, const double *y, int n, const double *sf, int nf,
-                         const double *sg, int ng, int maxit, const double *bounds,
+                         const double *sg, int ng, int maxit, const double *bounds, int gate,
                          double *of, double *og) {
-  int fok = mv_vp(x, y, n, sf, nf, maxit, bounds, NAN, of);
-  int gok = mv_vp(x, y, n, sg, ng, maxit, bounds, 0.0, og);
+  int fok = mv_vp(x, y, n, sf, nf, maxit, bounds, NAN, gate, of);
+  int gok = mv_vp(x, y, n, sg, ng, maxit, bounds, 0.0, gate, og);
   if (!fok) return gok ? mv_read_a(og) : NAN;
   if (gok) {
     double dA = n * log(og[7] / of[7]) - 2.0;
@@ -251,7 +271,7 @@ static void mv_vp7(const double *o, double *t) {
  * the running medians of pipelines 2 to 4; ms: the arc pipeline from several starts (above). */
 static void mv_fit8(const double *x, const double *y, int n, double cutx, const double *sf, int nf,
                     const double *sg, int ng, int maxit, const double *bounds, int drift, int rule, int ms,
-                    int quad, int warm, mv_warm *w, double *out8) {
+                    int quad, int gate, int warm, mv_warm *w, double *out8) {
   for (int m = 0; m < MV_M; m++) out8[m] = NAN;
   double *yb = (double *)malloc((size_t)n * sizeof(double));
   double *xb = (double *)malloc((size_t)n * sizeof(double));
@@ -268,7 +288,7 @@ static void mv_fit8(const double *x, const double *y, int n, double cutx, const 
       if (m == 5 ? (x[i] >= cutx) : (i % 2 == m - 6)) { xb[nn] = x[i]; yb[nn] = y[i]; nn++; }
     if (m > 0 && nn <= 30) continue;
     out8[m] = mv_fit_sel(xb, yb, nn, warm ? w->f[m] : sf, warm ? w->okf[m] : nf,
-                         warm ? w->g[m] : sg, warm ? w->okg[m] : ng, maxit, bounds, of, og);
+                         warm ? w->g[m] : sg, warm ? w->okg[m] : ng, maxit, bounds, gate, of, og);
     if (m == 0) {                         /* the selected least-squares fit, a start of the arc pipeline */
       int fo = isfinite(of[7]) && of[7] < 1e11, go = isfinite(og[7]) && og[7] < 1e11;
       if (go && (!fo || n * log(og[7] / of[7]) - 2.0 < 0)) mv_vp7(og, ls7);
@@ -280,7 +300,7 @@ static void mv_fit8(const double *x, const double *y, int n, double cutx, const 
       if (w->okg[m]) mv_st(og, w->g[m]);
     }
   }
-  if (mv_vp(x, y, n, warm ? w->g[4] : sg, warm ? w->okg[4] : ng, maxit, bounds, 0.0, og)) {
+  if (mv_vp(x, y, n, warm ? w->g[4] : sg, warm ? w->okg[4] : ng, maxit, bounds, 0.0, gate, og)) {
     out8[4] = mv_read_a(og); mv_vp7(og, gev7);
   }
   if (!warm) { w->okg[4] = isfinite(og[7]) && og[7] < 1e11; if (w->okg[4]) mv_st(og, w->g[4]); }
@@ -291,7 +311,7 @@ static void mv_fit8(const double *x, const double *y, int n, double cutx, const 
     int ok;
     double slope = 0.0;
     if (drift) {
-      ok = mv_vp(x, yb, n, warm ? w->f[m] : sf, warm ? w->okf[m] : nf, maxit, bounds, NAN, of) && of[2] > 0.0;
+      ok = mv_vp(x, yb, n, warm ? w->f[m] : sf, warm ? w->okf[m] : nf, maxit, bounds, NAN, gate, of) && of[2] > 0.0;
       if (ok) {
         th[0] = of[0]; slope = of[1]; th[1] = of[2]; th[2] = of[3]; th[3] = of[4]; th[4] = of[5]; th[5] = of[6];
         th[6] = of[7];
@@ -359,12 +379,13 @@ static void mv_fit8(const double *x, const double *y, int n, double cutx, const 
  * the arc pipeline from several starts; arcquad: band arc lengths of the arc pipeline by the quantile-domain
  * rule (1) or the Gauss-Legendre rule of 0.4.0 (0); A gets B x 8 replicate readings row-major (block-resampled
  * residuals, each pipeline refitted from its own point fit); arcfit gets the point fit of the arc
- * pipeline (g0, g1, mu, sg, k, h, objective, m). */
+ * pipeline (g0, g1, mu, sg, k, h, objective, m); lsgate: the rule on physical fits of the least-squares
+ * pipelines, MV_GATE_BOTH (2), MV_GATE_POINT (1, the rule of 0.4.0 and 0.4.1) or MV_GATE_NONE (0). */
 void arck4_mv_boot(const double *x, const double *y, const int *n, const double *cutx,
                    const int *B, const int *seed, const double *bounds, const int *maxit,
                    const int *drift, const int *rule, const int *arcms, const int *arcquad,
-                   double *a_pt, double *A, double *arcfit) {
-  int N = *n, NB = *B, MI = *maxit, DR = *drift, RU = *rule, MS = *arcms, QU = *arcquad;
+                   const int *lsgate, double *a_pt, double *A, double *arcfit) {
+  int N = *n, NB = *B, MI = *maxit, DR = *drift, RU = *rule, MS = *arcms, QU = *arcquad, GA = *lsgate;
   for (int m = 0; m < MV_M; m++) a_pt[m] = NAN;
   for (int i = 0; i < 8; i++) arcfit[i] = NAN;
   for (long i = 0; i < (long)(NB > 0 ? NB : 0) * MV_M; i++) A[i] = NAN;
@@ -376,15 +397,15 @@ void arck4_mv_boot(const double *x, const double *y, const int *n, const double 
   mv_warm w;
   memset(&w, 0, sizeof w);
   for (int i = 0; i < 8; i++) w.arcfit[i] = NAN;
-  mv_fit8(x, y, N, *cutx, sf, nf, sg, ng, MI, bounds, DR, RU, MS, QU, 0, &w, a_pt);
+  mv_fit8(x, y, N, *cutx, sf, nf, sg, ng, MI, bounds, DR, RU, MS, QU, GA, 0, &w, a_pt);
   memcpy(arcfit, w.arcfit, 8 * sizeof(double));
   if (NB <= 0 || !w.okf[0]) { free(sf); free(sg); return; }
 
   /* residuals of the base fit, the paper's primary selection on the whole curve */
   double of[8], og[8];
   const double *base = of;
-  mv_vp(x, y, N, w.f[0], 1, MI, bounds, NAN, of);
-  if (w.okg[0] && mv_vp(x, y, N, w.g[0], 1, MI, bounds, 0.0, og)) {
+  mv_vp(x, y, N, w.f[0], 1, MI, bounds, NAN, GA, of);
+  if (w.okg[0] && mv_vp(x, y, N, w.g[0], 1, MI, bounds, 0.0, GA, og)) {
     double dA = N * log(og[7] / of[7]) - 2.0;
     if (isfinite(dA) && dA < 0) base = og;
   }
@@ -409,7 +430,7 @@ void arck4_mv_boot(const double *x, const double *y, const int *n, const double 
     unsigned long long s = arcef_seed(*seed, b);       /* scrambled: no two streams overlap */
     arcef_blockdraw(m0, r, N, bl, &s, y2);
     mv_warm ww = w;
-    mv_fit8(x, y2, N, *cutx, NULL, 0, NULL, 0, MI, bounds, DR, RU, MS, QU, 1, &ww, A + (size_t)b * MV_M);
+    mv_fit8(x, y2, N, *cutx, NULL, 0, NULL, 0, MI, bounds, DR, RU, MS, QU, GA, 1, &ww, A + (size_t)b * MV_M);
     free(y2);
   }
   free(m0); free(r);

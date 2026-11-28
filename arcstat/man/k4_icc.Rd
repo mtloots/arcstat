@@ -9,7 +9,9 @@ k4_icc(y, g)
 \arguments{
 \item{y}{numeric observations.}
 
-\item{g}{grouping vector; coerced with \code{factor}, so any labels will do.}
+\item{g}{grouping vector; coerced with \code{factor}, so any labels will do. Groups are numbered in
+order of first appearance. Observations with a non-finite \code{y} are dropped first; a missing label
+among the rest is an error.}
 }
 \value{
 named numeric vector: \code{icc}, \code{sd_within}, \code{sd_between}.

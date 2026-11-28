@@ -2,32 +2,70 @@
 % Please edit documentation in R/arcstat.R
 \name{arcc_gof}
 \alias{arcc_gof}
-\title{Goodness of fit of a fitted circular arc-length member}
+\title{Goodness of fit of a circular arc-length member}
 \usage{
-arcc_gof(theta, fit, B = 999L, seed = 4207L)
+arcc_gof(
+  theta,
+  fit,
+  B = 999L,
+  seed = 4207L,
+  calibrate = c("fixed", "parametric"),
+  nodes = 4096L
+)
 }
 \arguments{
 \item{theta}{angles in radians}
 
-\item{fit}{a fitted object from \code{fit_arccirc}, supplying the member through which the
-probability-integral transform is taken}
+\item{fit}{the member: a list with \code{c3} and \code{mu}, such as the result of
+\code{fit_arccirc}}
 
 \item{B}{reference draws}
 
-\item{seed}{seed for the splitmix64 stream, so a run reproduces exactly}
+\item{seed}{seed for the splitmix64 streams, so a run reproduces exactly}
+
+\item{calibrate}{\code{"fixed"} (the default, and the only rule up to 0.4.1) or \code{"parametric"}
+(above)}
+
+\item{nodes}{the \code{nodes} of the \code{fit_arccirc} call that made \code{fit}; used by
+\code{"parametric"} only}
 }
 \value{
-A list of two numbers. \code{stat} is the observed arc-length spacings statistic of the
-  angles after the probability-integral transform through the fitted member, and \code{p} is its
-  Monte Carlo p-value against the distribution-free reference law. Because the transform sends
-  the sample to uniform under the hypothesis, the p-value is exact in level for any \code{B}.
+A list. \code{stat} is the observed statistic and \code{p} its Monte Carlo p-value; with
+  \code{"parametric"} also \code{c3} and \code{mu}, the fit the data were transformed through.
 }
 \description{
-The probability-integral transform through the fitted member sends the sample to uniform under the
-hypothesis, so the reference law of the arc-length spacings statistic is distribution-free and the
-Monte Carlo p-value is exact in level for any number of reference draws.
+The statistic is the arc length of the spacings of the probability-integral transform of the angles
+through a member \code{(c3, mu)} of the order-three family; large values are evidence against the
+member. What the p-value means depends on where the member comes from.
+}
+\details{
+\code{calibrate = "fixed"} refers the statistic to its law under uniform data. That is its exact law
+when the data follow the member given, so for a member fixed before the data were seen the Monte Carlo
+p-value is exact in level for every \code{n} and every \code{B}: \eqn{P(p \le \alpha) \le \alpha}, with
+equality when \eqn{\alpha(B+1)} is a whole number (Dwass, 1957). It is NOT exact for a member fitted to
+the same data, as by \code{\link{fit_arccirc}}, and its error has no fixed sign. The transform through a
+fitted member is closer to uniform than through the true one, which makes the test conservative; but
+the sign of \code{c3} is fitted from the phase of the second trigonometric moment and is unreliable below
+a few thousand observations, and a fit of the wrong sign is the mirror image of the law, which the test
+rejects. In a study of 2000 samples per member (\code{B = 199}, \code{nodes = 512}) the rejection rate at the
+5 per cent level was 3.4 to 4.1 per cent for \eqn{|c_3| \le 0.4} and \eqn{n} of 50 and 100, 5.8 per cent at
+\eqn{c_3 = 0.6} with \eqn{n = 300}, and 39 per cent at \eqn{c_3 = 0.9} with \eqn{n = 100}. Up to version 0.4.1 this page claimed
+exactness for the fitted member as well.
+
+\code{calibrate = "parametric"} is for the member fitted by \code{\link{fit_arccirc}}: each reference
+sample is drawn from the fitted member, fitted again by \code{fit_arccirc} (with the same \code{nodes}),
+and transformed through its own fit, so that the estimation, sign included, is repeated inside the
+reference law (the parametric bootstrap). The fit is equivariant under rotation and the statistic
+invariant, so the reference law does not depend on \code{mu}; it depends on \code{c3}, which is replaced by
+its estimate. The p-value is therefore not exact. In the same study its rejection rate at the 5 per cent
+level was 5.0 per cent at \eqn{c_3 = 0} and between 2.2 and 3.5 per cent at \eqn{c_3} of 0.2 to 0.9 (n of
+50 to 300): it was never above the nominal level, and it is conservative where the sign of \code{c3} is
+poorly determined. \code{fit} must be \code{fit_arccirc(theta, nodes)}; it is recomputed and checked. Each
+reference sample draws from its own splitmix64 stream, so the result does not depend on the number of
+threads.
 }
 \examples{
 th <- rarccirc(200, arccirc(0.4, 0.3))
-arcc_gof(th, fit_arccirc(th), B = 99L)
+arcc_gof(th, list(c3 = 0.4, mu = 0.3), B = 99L)          # a member fixed in advance: exact
+arcc_gof(th, fit_arccirc(th, nodes = 512L), B = 99L, calibrate = "parametric", nodes = 512L)
 }

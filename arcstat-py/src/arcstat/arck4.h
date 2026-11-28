@@ -61,7 +61,7 @@ void arck4_nmd(objfn f, const void *ctx, int d, const double *start, int maxit,
 void arck4_mv_boot(const double *x, const double *y, const int *n, const double *cutx,
                    const int *B, const int *seed, const double *bounds, const int *maxit,
                    const int *drift, const int *rule, const int *arcms, const int *arcquad,
-                   double *a_pt, double *A, double *arcfit);
+                   const int *lsgate, double *a_pt, double *A, double *arcfit);
 
 /* the start grid (mu, log sigma, k, h), at most 300 x 4, of arcmv.c; hz: h is held; rule: end rule */
 int arck4_starts(const double *x, const double *y, int n, const double *bnd, int hz, int rule, double *st);

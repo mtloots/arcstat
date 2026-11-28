@@ -16,7 +16,8 @@ k4_boot(
   block = 0L,
   maxit = 800L,
   drift = NULL,
-  gate = FALSE
+  gate = FALSE,
+  floors = c(-60, -8, -3, -1.2, -0.5, 0)
 )
 
 k4eq_boot(
@@ -62,9 +63,13 @@ given \code{FALSE} whose fit has a nonzero slope is an error.}
 \item{gate}{the rule of the point fit. For \code{k4eq_boot}, \code{"best"} keeps a constrained
 replicate only if its refit ends at an interior physical minimum: on the whole locus a local search
 from the fitted point, with a tabulated locus the lowest interior physical minimum over the nodes of
-the piece (a profile, not a local search); for \code{k4_boot}, \code{"best"} keeps a replicate only if its refit is physical
-(\code{g1 > 0} and the tangent reading between 0 and \code{max(x)}). The others are \code{NaN}.
-Pass \code{"best"} when the point fit was made with \code{gate = "best"}.}
+the piece (a profile, not a local search). For \code{k4_boot}, \code{FALSE}, \code{TRUE} or
+\code{"best"}, as given to \code{\link{k4_fit}}: \code{"best"} keeps a replicate only if its refit is
+physical (\code{g1 > 0} and the tangent reading between 0 and \code{max(x)}), the others being \code{NaN};
+\code{TRUE} is the floor rule described above. Pass the gate the point fit was made with.}
+
+\item{floors}{for \code{k4_boot} with \code{gate = TRUE}, the \code{floors} of the \code{k4_fit} call that
+made \code{fit} (above); not used otherwise.}
 
 \item{locus}{\code{NULL} for the whole locus, computed inside (\code{\link{k4_locus_k}}); or a
 two-column matrix \code{(h, k)}, or a list of such matrices (pieces), interpolated linearly and
@@ -99,6 +104,25 @@ and its replicates are then drawn from the mean without drift and refitted witho
 0.4.0 the replicates were always refitted with a drift term, which inflated the spread of a fit made
 without one.) The box, bounds, locus and gate cannot be read off the fit and must be passed as they
 were given to the point fit.
+
+A point fit made by \code{\link{k4_fit}} with \code{gate = TRUE} is the best fit at the first of its
+\code{floors} (lower bounds on \eqn{h}, deepest first) at which that fit is physical, or the fit at the last
+floor if it is physical at none. Pass \code{gate = TRUE} with the \code{bounds} of that fit as \code{box},
+its \code{floors}, and its whole matrix as \code{fit}, whose column \code{h_floor} gives the floor each run
+was accepted at. A replicate then follows the same rule from that floor on: its free refit is made with
+\eqn{h} at least the point fit's floor and kept if physical, and otherwise remade with each later floor in
+turn (the start clamped into the new box); the first physical refit is kept, and the refit at the last
+floor if none is. The floors before the point fit's own, rejected on the data, are not revisited, so a
+replicate is never fitted below the floor of its point fit. As in \code{k4_fit}, a submodel fit (\eqn{h} held
+at zero) is made in \code{box} itself. With either gate the \eqn{h = 0} refit counts for \code{sel} only if it
+is physical, the rule by which \code{k4_fit} chooses the submodel with a gate.
+
+With \code{block} as long as the run a replicate is the data themselves, and its refit starts at the point
+fit under the point fit's settings, so it returns the point fit, for every gate, wherever the point fit is
+a minimum of the refit's objective. The refit is a Nelder--Mead search and the fit of \code{k4_fit} a
+Levenberg--Marquardt one: where \code{k4_fit} stops on a ridge along which the sum of squares still falls
+towards an infimum (unphysical fits with the support far before the data, typically without a tangent
+reading), the refit continues down the ridge.
 
 The block length is the first lag at which the residual autocorrelation is inside
 \eqn{\pm 2/\sqrt n} (at least 2; \eqn{n^{1/3}} if none of the first 200 is); \code{block = 1}

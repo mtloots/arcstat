@@ -44,11 +44,15 @@ reading there, which in states 2 and 3 is a limit and not a fit.}
 }
 \value{
 a list: \code{fit}, a matrix with one row per run and columns \code{g0, m, g1, mu, sigma,
-  k, h, rss, a, b} and \code{piece} (the table piece chosen; for the whole locus, which is
-  searched from both sides of zero, 1 for \eqn{h\le 0} and 2 for \eqn{h\ge 0}); \code{a} and
-  \code{b} are the two readings of the fitted shape, whatever the sign of \code{g1}; and
-  \code{pieces}, the best fit on every piece in the same columns (runs by columns by pieces), from
-  which a caller can take the best one that is acceptable on other grounds.
+  k, h, rss, a, b} and \code{piece} (the table piece chosen; for the whole locus 1 where the fitted
+  \eqn{h < 0} and 2 where \eqn{h \ge 0}); \code{a} and \code{b} are the two readings of the fitted
+  shape, whatever the sign of \code{g1}; and \code{pieces}, the best fit on every piece in the same
+  columns (runs by columns by pieces), from which a caller can take the best one that is acceptable on
+  other grounds. The whole locus is searched from starts on both sides of zero, and a search may end on
+  the other side; its two pieces are the best fit found with \eqn{h < 0} and the best found with
+  \eqn{h \ge 0} (\code{NaN} where every fit found lies on the other side), labelled as \code{fit} is,
+  with and without \code{gate}. (Up to 0.4.1, without \code{gate}, they were labelled by the side the
+  search started from.)
 }
 \description{
 Fits \eqn{y = g_0 + m x + g_1 F(x;\mu,\sigma,k,h)} with \eqn{(h,k)} held on the equivalence locus,

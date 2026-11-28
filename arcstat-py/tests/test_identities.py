@@ -557,3 +557,107 @@ def test_mv_share_reports_dropped_pipelines():
     assert vb[8] == 1.0 and kept == [True, False, True, True, True, True]
     ref = a.k4_mv_share([[r[j] for j in range(6) if j != 1] for r in A], warn=False)
     assert max(abs(p - q) for p, q in zip(vb[:8], ref[:8])) < 1e-12
+
+
+# ------------------------------------------------- 0.4.1 audit: the five open items
+def _floor_run():
+    n = 160
+    x = [20 * i / (n - 1) for i in range(n)]
+    F = a.k4_cdf(x, 17, 1.5, -0.6, 0.3)
+    y = [2 + 1.5 * x[i] + 100 * F[i] + 3 * math.sin(4321 * (i + 1) + 90) for i in range(n)]
+    return x, y
+
+
+def test_k4eq_pieces_labelled_by_the_sign_of_h():
+    n = 150
+    x = [20 * i / (n - 1) for i in range(n)]
+    for hh in (-0.6, -0.05, 0.02, 0.15, 0.3):
+        kk = a.k4_locus_k([hh])[0]
+        F = a.k4_cdf(x, 9, 2, kk, hh)
+        y = [1 + 0.2 * x[i] + 300 * F[i] + 3 * math.sin(4321 * (i + 1)) for i in range(n)]
+        for g in (False, "best"):
+            res = a.k4eq_fit(x, y, gate=g)
+            fit, pieces = res[0][0], res[1][0]
+            assert fit[10] == (1.0 if fit[6] < 0 else 2.0)
+            for p, row in enumerate(pieces):
+                if math.isfinite(row[7]):
+                    assert row[10] == p + 1 and (row[6] < 0) == (p == 0)
+            assert _same(pieces[int(fit[10]) - 1], fit)
+            assert fit[7] == min(r[7] for r in pieces if math.isfinite(r[7]))
+
+
+def test_k4_boot_reproduces_point_fits_for_every_gate():
+    x, y = _floor_run()
+    box = (-0.98, 0.95, -60.0, 4.0)
+    n = len(x)
+
+    def check(boot, fit, tol=1e-6):
+        q = boot[0][0]
+        for qi, pi in zip((q[0], q[1], q[2], q[3], q[5]), (fit[8], fit[9], fit[5], fit[6], fit[1])):
+            assert (math.isnan(qi) and math.isnan(pi)) or abs(qi - pi) <= tol * max(1.0, abs(pi))
+
+    fT = a.k4_fit(x, y, gate=True)
+    assert fT[0][12] == -1.2 and fT[0][13] == 1.0
+    check(a.k4_boot(x, y, fT, box, B=1, block=n, gate=True)[0], fT[0])
+    fB = a.k4_fit(x, y, gate="best")
+    check(a.k4_boot(x, y, fB, box, B=1, block=n, gate="best")[0], fB[0])
+    fl = (-60.0, 1.0)
+    f1 = a.k4_fit(x, y, gate=True, floors=fl)
+    assert f1[0][12] == 1.0 and f1[0][13] == 0.0
+    check(a.k4_boot(x, y, f1, box, B=1, block=n, gate=True, floors=fl)[0], f1[0])
+    assert a.k4_boot(x, y, f1, box, B=1, block=n)[0][0][0][3] < 0.97     # without the floor it slides
+    try:
+        a.k4_boot(x, y, f1, box, B=1, gate=True)
+        assert False
+    except ValueError:
+        pass
+
+
+def test_arcc_gof_calibrations():
+    import random
+    random.seed(7)
+    th = a.arcc_rand3([random.random() for _ in range(150)], 0.4, 0.3)
+    f = a.arcc_fit3(th, nodes=512)
+    g = a.arcc_gof(th, 0.4, 0.3, B=199, seed=11)
+    assert set(g) == {"stat", "p"}
+    p = a.arcc_gof(th, f["c3"], f["mu"], B=99, seed=3, calibrate="parametric", nodes=512)
+    assert p["c3"] == f["c3"] and p["mu"] == f["mu"]
+    assert p["stat"] == a.arcc_gof(th, f["c3"], f["mu"], B=9)["stat"]
+    a.set_threads(1); one = a.arcc_gof(th, f["c3"], f["mu"], B=59, seed=5, calibrate="parametric", nodes=512)
+    a.set_threads(3); three = a.arcc_gof(th, f["c3"], f["mu"], B=59, seed=5, calibrate="parametric", nodes=512)
+    a.set_threads(None)
+    assert one == three
+    try:
+        a.arcc_gof(th, f["c3"] + 0.01, f["mu"], B=9, calibrate="parametric", nodes=512)
+        assert False
+    except ValueError:
+        pass
+
+
+def test_icc_drops_nonfinite_and_numbers_by_first_appearance():
+    y = [1.1, 5.1, 9.0, 1.2, 5.3, 9.2, 1.0, 4.9, 8.8, float("nan"), float("inf")]
+    g = ["c", "a", "b", "c", "a", "b", "c", "a", "b", "a", "z"]
+    v = a.icc_oneway(y, g)
+    assert v == a.icc_oneway(y[:9], g[:9])
+    try:
+        a.icc_oneway([1, 2, 3, 4], [1, None, 2, 2])
+        assert False
+    except ValueError:
+        pass
+
+
+def test_exact_ci_default_grid_and_nls_drift():
+    import random
+    random.seed(3)
+    th = a.arcc_rand3([random.random() for _ in range(120)], 0.5, 1.0)
+    r = a.arcc_exact_ci(th, B=49)
+    assert len(r["cgrid"]) == 81 and r["cgrid"][0] == 0.0 and r["cgrid"][-1] == a.arcc_c3max()
+    assert r == a.arcc_exact_ci(th, cgrid=r["cgrid"], B=49)
+    n = 120
+    x = [20 * i / (n - 1) for i in range(n)]
+    F = a.k4_cdf(x, 9, 2, 0.1, 0.3)
+    y = [1 + 0.3 * x[i] + 300 * F[i] + math.sin(4321 * (i + 1)) for i in range(n)]
+    st = [1.0, math.log(300.0), 9.0, math.log(2.0), 0.1, math.log(0.3)]
+    d = a.k4_fit_nls(x, y, st, drift=True)
+    assert len(d) == 8 and abs(d[1] - 0.3) < 0.1
+    assert d == a.k4_fit_nls(x, y, [st[0], 0.0] + st[1:], drift=True)

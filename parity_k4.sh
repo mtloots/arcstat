@@ -48,6 +48,7 @@ vals <- c(
   k4_fit_lmom(0.13737, 0.102328),
   k4_fit_aleq(y, rbind(c(.05,.20),c(.20,.40),c(.40,.60),c(.60,.80),c(.80,.90))),
   k4_fit_nls(x, y, st)$theta, k4_fit_nls(x, y, st)$obj,
+  local({ f <- k4_fit_nls(x, y, st, drift = TRUE); c(f$theta[1], f$drift, f$theta[2:6], f$obj) }),
   k4_fit_nalr(x, y, st)$theta, k4_fit_nalr(x, y, st)$obj,
   unlist(k4_fit_nalr(x, y, st, endrule = "truncated", quad = "gl")),
   unlist(k4_fit_nalr(x, y, rbind(st, c(0, log(300), 9, log(1.5), -0.3, log(0.9))), polish = TRUE)),
@@ -89,6 +90,7 @@ vals += c.k4_fit_varpro(x, y, vps, 400, (-0.98, 0.95, 0.0, 4.0), hfix=0.25)
 vals += c.k4_fit_lmom(0.13737, 0.102328)
 vals += c.k4_fit_aleq(sorted(y), bands, 5, [0,0,math.log(0.3)])
 r = c.k4_fit_nls(x, y, st); vals += r[:6] + [r[6]]
+vals += c.k4_fit_nls(x, y, st, drift=True)
 r = c.k4_fit_nalr(x, y, st); vals += r[:6] + [r[6]]
 vals += c.k4_fit_nalr(x, y, st, endrule="truncated", quad="gl")
 vals += c.k4_fit_nalr(x, y, [st, [0, math.log(300), 9, math.log(1.5), -0.3, math.log(0.9)]], polish=True)

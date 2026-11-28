@@ -88,6 +88,13 @@ for (st in c(0L,1L)) for (gp in c(0L,36L)) {
   rr <- arcc_exact_ci(thx, cgrid=gg, B=49L, stat=st, group=gp, level=0.10, seed=11L)
   p(c(rr$lower, rr$upper, rr$stat)); p(rr$pcurve)
 }
+## the default grid of R, seq(0, c3max, length.out = 81), which Python builds as R does since 0.4.1
+rd <- arcc_exact_ci(thx, B=19L, seed=5L)
+p(rd$cgrid); p(c(rd$lower, rd$upper, rd$stat, as.numeric(rd$excludes_uniform))); p(rd$pcurve)
+## goodness of fit, a fixed member and the parametric calibration of a fitted one
+p(unlist(arcc_gof(thx, list(c3 = 0.45, mu = 1.0), B=99L, seed=13L)))
+fz <- fit_arccirc(thx, nodes = 512L)
+p(unlist(arcc_gof(thx, fz, B=39L, seed=17L, calibrate="parametric", nodes=512L)))
 ' > "$OUT/r.txt"
 
 # ---- Python side -----------------------------------------------------------------------------------
@@ -148,6 +155,12 @@ for st in (0, 1):
     for gp in (0, 36):
         rr = c.arcc_exact_ci(thx, gg, B=49, stat=st, group=gp, level=0.10, seed=11)
         p([rr["lower"], rr["upper"], rr["stat"]]); p(rr["pcurve"])
+rd = c.arcc_exact_ci(thx, B=19, seed=5)
+p(rd["cgrid"]); p([rd["lower"], rd["upper"], rd["stat"], 1.0 if rd["excludes_uniform"] else 0.0]); p(rd["pcurve"])
+g = c.arcc_gof(thx, 0.45, 1.0, B=99, seed=13); p([g["stat"], g["p"]])
+fz = c.arcc_fit3(thx, nodes=512)
+g = c.arcc_gof(thx, fz["c3"], fz["mu"], B=39, seed=17, calibrate="parametric", nodes=512)
+p([g["stat"], g["p"], g["c3"], g["mu"]])
 ' > "$OUT/py.txt"
 
 # ---- compare ---------------------------------------------------------------------------------------

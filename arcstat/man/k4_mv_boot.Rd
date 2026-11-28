@@ -16,7 +16,8 @@ k4_mv_boot(
   drift = FALSE,
   endrule = c("tukey", "median", "keep", "truncated"),
   arcstarts = c("multi", "single"),
-  arcquad = c("quantile", "gl")
+  arcquad = c("quantile", "gl"),
+  lsgate = c("both", "point", "none")
 )
 }
 \arguments{
@@ -43,6 +44,9 @@ pipeline, and the start grid); see \code{\link{k4_runmed}}. Up to 0.4.0 it was \
 
 \item{arcquad}{integration of the model band lengths of the arc pipeline, \code{"quantile"} or the
 \code{"gl"} rule of 0.4.0 (see \code{\link{k4_band_model}}).}
+
+\item{lsgate}{\code{"both"}, \code{"point"} or \code{"none"}: the rule on physical fits of the
+least-squares pipelines, at the point fits and in the replicates (above).}
 }
 \value{
 \code{list(a_pt, A, arc_fit)}: the eight named point estimates, the \code{B} by eight
@@ -87,17 +91,29 @@ replicate the point fit), Nelder--Mead twice. With \code{"multi"} a replicate of
 only when its point fit succeeded; with \code{"single"}, as in 0.4.0, whenever the \code{med9-LS} point
 fit succeeded.
 
-Other rules. The point fits of the least-squares pipelines take the lowest physical minimum of the start
-grid (\code{g1 > 0} and the tangent reading inside the data) and fall back to the lowest minimum when
-none is physical; their replicates are local refits without that rule. The default \code{bounds} has
+The rule on physical fits (\code{lsgate}). A fit is physical when \code{g1 > 0} and its tangent reading
+lies between 0 and the largest \code{x} of the points it was fitted to. With \code{lsgate = "both"} (the
+default) the point fits of the variable-projection pipelines (\code{LS} and its \eqn{h = 0} submodel,
+\code{GEV-LS}, \code{transient-excised}, \code{grid-odd}, \code{grid-even}, and \code{med9-LS} and
+\code{med21-LS} when \code{drift = TRUE}) take the lowest physical minimum of the start grid, and the lowest
+minimum when none is physical; a replicate refit of these pipelines starts at its point fit, is kept when
+it is physical, and otherwise is refitted by the point fit's own rule from the whole start grid (the lower
+of the two fits is kept when neither is physical). Point fits and replicates are therefore made under one
+rule. \code{lsgate = "point"} applies the rule to the point fits only, the replicates being local refits
+without it; that was the only rule up to 0.4.1, and it lets a replicate of a physical point fit be
+unphysical. \code{lsgate = "none"} takes the lowest minimum everywhere. Without drift \code{med9-LS} and
+\code{med21-LS} are fitted with \code{g1 > 0} imposed and no rule on the reading, at the point fit and in
+the replicates alike, whatever \code{lsgate}; the arc pipeline has no rule on physical fits.
+
+Other rules. The default \code{bounds} has
 \eqn{h \ge 0}, so by default \eqn{h} is searched on one side of zero only; pass a box with
 \eqn{h_{lo} < 0} (as \code{k4_fit} does by default) to search both. \code{transient-excised},
 \code{grid-odd} and \code{grid-even} are \code{NaN} when 30 or fewer points remain, and no replicate is
 drawn (all of \code{A} is \code{NaN}) when the free \code{LS} point fit fails.
 
-Reproducing 0.4.0: \code{endrule = "truncated", arcstarts = "single", arcquad = "gl"} gives the
-result of \code{k4_mv_boot} of arcstat 0.4.0 to the last bit (the end rule then also places the start
-grid, as it did in 0.4.0).
+Reproducing 0.4.0: \code{endrule = "truncated", arcstarts = "single", arcquad = "gl", lsgate = "point"}
+gives the result of \code{k4_mv_boot} of arcstat 0.4.0 to the last bit (the end rule then also places the
+start grid, as it did in 0.4.0).
 }
 \examples{
 x <- seq(0, 20, length.out = 120)

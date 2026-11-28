@@ -35,7 +35,11 @@ lh <- 0.05 + 0.02*(0:17)
 lk <- -0.037 + 0.05*(0:17)
 hh <- c(lh[5], 0.30, 1.175, 0.00, 0.42)
 kk <- c(lk[5], -0.90, -0.98, 0.27, 0.57)
-vals <- c(k4_icc(y, g), k4_icc(y2, g2), k4_locus_dist(hh, kk, lh, lk))
+## groups whose first appearance is not their sorted order, and non-finite y, which both fronts drop
+## (until 0.4.1 R numbered groups in sorted order and Python kept non-finite y)
+y3 <- c(9.02, 1.10, 5.05, 9.19, 1.22, 5.31, NaN, 8.77, 0.97, 4.88, Inf, 9.31)
+g3 <- c("q", "m", "b", "q", "m", "b", "m", "q", "m", "b", "zz", "q")
+vals <- c(k4_icc(y, g), k4_icc(y2, g2), k4_locus_dist(hh, kk, lh, lk), k4_icc(y3, g3))
 cat(sprintf("%.17g\n", vals), sep="")
 ' > "$OUT/r.txt"
 
@@ -54,7 +58,9 @@ lh = [0.05 + 0.02*i for i in range(18)]
 lk = [-0.037 + 0.05*i for i in range(18)]
 hh = [lh[4], 0.30, 1.175, 0.00, 0.42]
 kk = [lk[4], -0.90, -0.98, 0.27, 0.57]
-vals = c.icc_oneway(y, g) + c.icc_oneway(y2, g2) + c.locus_dist(hh, kk, lh, lk)
+y3 = [9.02, 1.10, 5.05, 9.19, 1.22, 5.31, float("nan"), 8.77, 0.97, 4.88, float("inf"), 9.31]
+g3 = ["q", "m", "b", "q", "m", "b", "m", "q", "m", "b", "zz", "q"]
+vals = c.icc_oneway(y, g) + c.icc_oneway(y2, g2) + c.locus_dist(hh, kk, lh, lk) + c.icc_oneway(y3, g3)
 for v in vals:
     print("%.17g" % v)
 PY

@@ -137,3 +137,5 @@ void arcc_exact_ci(const double *theta, const int *n, const int *B, const int *s
                    const double *lev, double *out);
 void arcc_gof(const double *theta, const int *n, const double *c3, const double *mu,
               const int *B, const int *seed, double *out);
+void arcc_gof_pb(const double *theta, const int *n, const int *B, const int *seed, const int *nodes,
+                 double *out);

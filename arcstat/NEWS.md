@@ -65,7 +65,8 @@
   fits of the replicate (`arcstarts = "multi"`, the default; `"single"` is the old search). The result is
   the same at any thread count. `k4_mv_boot()` also returns `arc_fit`, the point fit of the arc pipeline with
   its objective and drift slope.
-* `k4_mv_boot(endrule = "truncated", arcstarts = "single", arcquad = "gl")` reproduces 0.4.0 to the last bit.
+* `k4_mv_boot(endrule = "truncated", arcstarts = "single", arcquad = "gl", lsgate = "point")` reproduces
+  0.4.0 to the last bit.
 * `k4_fit_nalr()` accepts a matrix of starts (one per row; the lowest objective is kept) and `polish = TRUE`
   (Nelder--Mead restarted until it stops improving).
 
@@ -94,6 +95,44 @@
   locus (a profile over the nodes, not a local search); the seeds of `k4_boot()` and `k4eq_boot()` with a
   single seed; and in `k4_mv_boot()` the physical rule of the least-squares point fits, the default box
   (h >= 0 only), and the cases that return `NaN`.
+
+## Replicates under the rule of their point fit; the five open items of the audit
+
+* `k4_mv_boot()` took the point fits of its least-squares pipelines as the lowest PHYSICAL minimum of the
+  start grid (`g1 > 0`, tangent reading inside the data), but refitted their replicates locally without that
+  rule, so a replicate of a physical point fit could be unphysical. New argument `lsgate`: `"both"` (the
+  default) applies the rule to the replicates as well (a replicate keeps its local refit if it is physical
+  and is otherwise refitted by the point fit's rule from the whole start grid); `"point"` is the rule of
+  0.4.0 (point fits only); `"none"` takes the lowest minimum everywhere. The default changes the replicates of
+  the least-squares pipelines wherever an ungated refit was unphysical; the point fits do not change.
+* `k4eq_fit()` on the whole locus labelled the pieces of an ungated fit by the half of the locus its search
+  STARTED from, though the search may cross zero, while the gated fit was labelled by the sign of the fitted
+  `h`. Both are now labelled by the sign: piece 1 is the best fit found with `h < 0`, piece 2 the best with
+  `h >= 0`, in `fit` and in `pieces` (`NaN` where every fit found lies on one side). Fits on locus tables are
+  unchanged.
+* `k4_boot()` could not reproduce a `k4_fit(gate = TRUE)` point fit: it refitted replicates in the box
+  without the floor the point fit was accepted at, and offered no floor rule. `k4_boot(gate = TRUE, floors =
+  )` now applies the floor rule of `k4_fit()` from the point fit's own floor (column `h_floor`): the refit is
+  made with `h` at least that floor and kept if physical, and otherwise remade at each later floor; the first
+  physical refit is kept, and the refit at the last floor if none is. With any gate the `h = 0` refit behind
+  `sel` now counts only if it is physical, as `k4_fit()` chooses the submodel with a gate. With a block as
+  long as the run, the refit returns the point fit for every gate (tested); see the help page for the one
+  exception (an unphysical point fit stopped on a falling ridge, where the Nelder--Mead refit continues).
+* `arcc_gof()` claimed that its p-value is exact in level for the member fitted by `fit_arccirc()`. It is
+  exact only for a member fixed in advance. With a fitted member its error has no fixed sign: estimation
+  makes it conservative, but the sign of `c3` is fitted from the phase of the second trigonometric moment
+  and is often wrong below a few thousand points, and the mirror-image fit is then rejected (at the 5 per
+  cent level, 3.4 to 5.8 per cent rejections for `|c3| <= 0.6` and 39 per cent at `c3 = 0.9`, n = 100, in a
+  simulation of 2000 samples per member). New `calibrate = "parametric"` (with `nodes`) repeats the fit,
+  sign included, inside every reference sample (the parametric bootstrap); it is not exact either, but in
+  the same study it rejected 5.0 per cent at `c3 = 0` and 2.2 to 3.5 per cent elsewhere, never above the
+  nominal level. The default, `calibrate = "fixed"`, returns what 0.4.0 returned.
+* R and Python now agree to the last bit where they did not: `k4_icc()` and Python `icc_oneway()` drop
+  non-finite `y` and number the groups by first appearance in both fronts (R numbered them in sorted order,
+  Python kept non-finite `y`), and both refuse a missing group label (R failed in the foreign call, Python
+  made it a group); Python `k4_fit_nls()` has `drift`; Python `arcc_exact_ci()` has R's default
+  grid of 81 points and returns `cgrid` and `excludes_uniform`, and Python `arcc_gof()` has `calibrate` and
+  `nodes`.
 
 # arcstat 0.4.0
 
