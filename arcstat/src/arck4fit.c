@@ -203,7 +203,11 @@ void arck4_fit_varpro_dr(const double *x, const double *y, const int *n, const d
   /* serial selection, so the answer does not depend on the thread count */
   int ib = -1; double fb = HUGE_VAL;
   for (int s = 0; s < S; s++) if (bestf[s] < fb) { fb = bestf[s]; ib = s; }
-  if (ib < 0) { out[7] = HUGE_VAL; free(bestp); free(bestf); return; }
+  /* no start reached a point of the box (every objective is the 1e12 of an infeasible point): no fit */
+  if (ib < 0 || !(fb < 1e11)) {
+    for (int i = 0; i < 7; i++) out[i] = NAN;
+    out[7] = HUGE_VAL; free(bestp); free(bestf); return;
+  }
   double mu = bestp[ib*4+0], sg = exp(bestp[ib*4+1]), k = bestp[ib*4+2];
   double h = isfinite(*hfix) ? *hfix : bestp[ib*4+3];
   double *Fb = (double *)malloc((size_t)N * sizeof(double));

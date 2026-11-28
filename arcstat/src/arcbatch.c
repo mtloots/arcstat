@@ -39,6 +39,11 @@
 
 #define BT_BAD 1e12
 #define BT_DMAX 4
+/* End rule of the running median that places the start grids of the batched fits (arck4_starts,
+ * bt_estarts, the Wald location grid). It places starts only; see NEWS 0.4.1. */
+#ifndef BT_START_RULE
+#define BT_START_RULE ARC_RM_TRUNCATED
+#endif
 
 /* ================= the kappa distribution function and its equivalence locus ================= */
 
@@ -588,8 +593,7 @@ static int bt_admit(const bt_ctx *c, const double *q) {
 }
 
 /* multi-start over all tasks. mk fills the context of a task (its F and W are set here). bv, bq get
- * the best value and point of every task; from (or -1) names the earlier task whose best point,
- * mapped by remap, is a further start of this one. */
+ * the best value and point of every task. */
 typedef void (*bt_mk)(const void *data, const bt_task *t, bt_ctx *c);
 static int bt_run(const bt_task *task, int T, const double *st, int M, bt_mk mk, const void *data,
                   const int *off, int it1, int it2, int K, double *bv, double *bq) {
@@ -1118,7 +1122,7 @@ static int bt_estarts(const double *x, const double *y, int n, const double *box
   if (!ys) return 0;
   int w = 21, m = 0;
   if (n < w) w = n % 2 ? n : n - 1;
-  arck4_runmed(y, &n, &w, ys);
+  arc_runmed(y, n, w, BT_START_RULE, ys);
   double lo = ys[0], hi = ys[0], q[3] = {0.25, 0.5, 0.75}, t[3];
   for (int i = 1; i < n; i++) { if (ys[i] < lo) lo = ys[i]; if (ys[i] > hi) hi = ys[i]; }
   for (int j = 0; j < 3; j++) { int i = 0; while (i < n - 1 && ys[i] < lo + q[j] * (hi - lo)) i++; t[j] = x[i]; }
@@ -1155,7 +1159,7 @@ static void bt_freefit(const double *X, const double *Y, const int *off, const i
     for (int i = 0; i < na; i++) {
       int r = act[i], n = off[r + 1] - off[r];
       bt_task t = {r, held ? BT_K4H : BT_K4, 0, M, 0};
-      t.ns = arck4_starts(X + off[r], Y + off[r], n, box, held, st + BT_DMAX * (size_t)M);
+      t.ns = arck4_starts(X + off[r], Y + off[r], n, box, held, BT_START_RULE, st + BT_DMAX * (size_t)M);
       t.ns += bt_wide(X + off[r], n, box, held, st + BT_DMAX * (size_t)(M + t.ns));
       task[2 * i] = t; M += t.ns;
       bt_task e = {r, held ? BT_K4EH : BT_K4E, 0, M, 0};
@@ -1244,7 +1248,7 @@ void arcbt_k4fit(const double *X, const double *Y, const int *off, const int *nr
         int n = off[r + 1] - off[r], ph = bt_physical(g, X + off[r], n);
         if (!isfinite(g[7])) continue;
         if (isfinite(o[7])) o[11] = n * log(g[7] / o[7]) - 2.0;
-        if (!isfinite(o[7]) || (o[11] < 0.0 && (ph || !*gate))) {
+        if ((ph || !*gate) && (!isfinite(o[7]) || o[11] < 0.0)) {   /* with a gate, only a physical submodel */
           memcpy(o, g, 10 * sizeof(double));
           o[10] = 1.0; o[13] = ph;
         }
@@ -1403,7 +1407,7 @@ void arcbt_wald(const double *X, const double *Y, const int *off, const int *nr,
       double mm[22], *ys = (double *)malloc((size_t)n * sizeof(double)), lo = y[0], hi = y[0], xm = x[0], md = 0.0;
       for (int i = 1; i < n; i++) { if (y[i] < lo) lo = y[i]; if (y[i] > hi) hi = y[i]; if (x[i] > xm) xm = x[i]; }
       if (ys) {
-        arck4_runmed(y, &n, &w, ys);
+        arc_runmed(y, n, w, BT_START_RULE, ys);
         for (int i = 0; i < n; i++) if (ys[i] >= lo + 0.5 * (hi - lo)) { md = x[i]; break; }
         free(ys);
       }
@@ -1512,32 +1516,14 @@ static double bt_lgn(const bt_lctx *c, double *p) {
   }
   return f;
 }
-static double bt_med(double *b, int m) { qsort(b, (size_t)m, sizeof(double), bt_cmp); return b[m / 2]; }
-/* running median with the end rule of R's runmed (endrule "median") */
-static void bt_runmed(const double *y, int n, int w, double *o, double *b) {
-  int h = w / 2;
-  for (int i = 0; i < n; i++) {
-    if (i < h || i >= n - h) { o[i] = y[i]; continue; }
-    memcpy(b, y + i - h, (size_t)w * sizeof(double));
-    o[i] = bt_med(b, w);
-  }
-  if (h < 1 || n < w) return;
-  double *t = b + w;                                     /* the ends are smoothed from o itself */
-  memcpy(t, o, (size_t)n * sizeof(double));
-  for (int j = 1; j < h; j++) {
-    memcpy(b, t, (size_t)(2 * j + 1) * sizeof(double)); o[j] = bt_med(b, 2 * j + 1);
-    memcpy(b, t + n - 2 * j - 1, (size_t)(2 * j + 1) * sizeof(double)); o[n - 1 - j] = bt_med(b, 2 * j + 1);
-  }
-  double e[3] = {t[0], o[1], 3 * o[1] - 2 * o[2]}, f[3] = {t[n - 1], o[n - 2], 3 * o[n - 2] - 2 * o[n - 3]};
-  o[0] = bt_med(e, 3); o[n - 1] = bt_med(f, 3);
-}
 /* Each run's curve is put on the probability scale by its linear part lin = (g0, m, g1) only: running
  * median, (y - g0 - m x)/g1 held in [0, 1] and made nondecreasing. Its third and fourth L-moment
  * ratios over the observed window [a, b] of levels (inside [0.005, 0.995]) are matched by those of
  * the kappa quantile function over the same window. ng, nm: levels for the data and the model. out: 10
  * per run (k, h, objective, t3, t4, a, b, number of exact matches, their smallest and largest h); NaN where fewer than 100 points are inside. */
 void arcbt_lmomw(const double *X, const double *Y, const int *off, const int *nr, const double *lin,
-                 const double *bounds, const int *window, const int *ng, const int *nm, double *out) {
+                 const double *bounds, const int *window, const int *rule, const int *ng, const int *nm,
+                 double *out) {
   int R = *nr;
   static const double k0[4] = {-0.8, -0.4, 0, 0.3}, h0[6] = {-1.5, -0.4, -0.05, 0.05, 0.4, 1};
   for (int i = 0; i < 10 * R; i++) out[i] = NAN;
@@ -1560,7 +1546,7 @@ void arcbt_lmomw(const double *X, const double *Y, const int *off, const int *nr
         double *ys = (double *)malloc((size_t)(4 * n + w + 2 * G) * sizeof(double));
         if (!ys) continue;
         double *F = ys + n, *b = ys + 2 * n, *u = ys + 4 * n + w, *q = u + G, top = 0.0;
-        bt_runmed(Y + off[r], n, w, ys, b);
+        arc_runmed(Y + off[r], n, w, *rule, ys);
         double *xx = b;                                  /* reused: x of the kept levels */
         for (int i = 0; i < n; i++) {
           double f = (ys[i] - L[0] - L[1] * x[i]) / L[2];
@@ -1794,16 +1780,19 @@ void arcbt_k4eq_boot(const double *X, const double *Y, const int *off, const int
  *   E m = delta^2 + w/B',  delta^2 = the variance of the pipelines' differences GIVEN THE DATA,
  * so delta^2 = max(0, m - w/B'). The differences given the data contain the data's own sampling error
  * once more: E delta^2 = tau^2 + w, so tau^2 = max(0, m - w (1 + 1/B')).
- * out: M kept, B', v, w, delta^2, delta^2/(delta^2 + v), tau^2, tau^2/(tau^2 + v). */
-void arcbt_mvshare(const double *A, const int *nb, const int *nm, const double *frac, double *out) {
+ * out: M kept, B', v, w, delta^2, delta^2/(delta^2 + v), tau^2, tau^2/(tau^2 + v); kept[m] is 1 for a
+ * pipeline used and 0 for one left out (fewer than frac B finite readings). */
+void arcbt_mvshare(const double *A, const int *nb, const int *nm, const double *frac, double *out,
+                   int *kept) {
   int B = *nb, M = *nm, k = 0, b = 0;
   for (int i = 0; i < 8; i++) out[i] = NAN;
+  for (int m = 0; m < M; m++) kept[m] = 0;
   int *keep = (int *)malloc((size_t)M * sizeof(int)), *row = (int *)malloc((size_t)B * sizeof(int));
   if (keep && row) {
     for (int m = 0; m < M; m++) {
       int c = 0;
       for (int i = 0; i < B; i++) c += isfinite(A[i * M + m]) ? 1 : 0;
-      if (c >= *frac * B) keep[k++] = m;
+      if (c >= *frac * B) { keep[k++] = m; kept[m] = 1; }
     }
     for (int i = 0; i < B; i++) {
       int ok = 1;

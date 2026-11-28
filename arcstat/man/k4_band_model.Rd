@@ -5,7 +5,7 @@
 \alias{k4_band_sample}
 \title{Band arc lengths of a scaled kappa curve and of a data polyline}
 \usage{
-k4_band_model(theta, breaks, nodes = 60L, p = 2)
+k4_band_model(theta, breaks, nodes = 60L, p = 2, quad = c("quantile", "gl"))
 
 k4_band_sample(x, y, breaks, p = 2)
 }
@@ -14,9 +14,20 @@ k4_band_sample(x, y, breaks, p = 2)
 
 \item{breaks}{band break points (length J+1)}
 
-\item{nodes}{number of Gauss-Legendre nodes per band}
+\item{nodes}{number of Gauss-Legendre nodes per band (\code{quad = "gl"} only)}
 
 \item{p}{the norm used for the arc-length element; 2 is the Euclidean default, Inf the tropical.}
+
+\item{quad}{how the model band lengths are integrated. \code{"quantile"} (default from 0.4.1): in the
+level \eqn{u = F(x)}, on the logarithmic scale of \eqn{u} below the median and of \eqn{1 - u} above
+it, by the double-exponential rule; outside the support the curve is a straight line, whose length
+is exact. Accurate to about \eqn{10^{-13}} relative for \code{p = 1} and \code{2}, also at the ends
+of the support, where the density has a power singularity (\eqn{h > 0}: \eqn{(x - x_L)^{(1-h)/h}},
+a near-jump for \eqn{h} near one and infinite for \eqn{h > 1}; \eqn{k > 0}:
+\eqn{(x_U - x)^{1/k - 1}}). For \code{p = Inf} the element has a kink where the slope crosses one and
+the error is of the order of \eqn{10^{-5}}. \code{"gl"}: \code{nodes} Gauss--Legendre points per
+band, the rule of 0.4.0, which is in error by up to several per cent in a band holding an end of
+the support, and whose error jumps whenever the end crosses a node.}
 
 \item{x, y}{data ordered in x}
 }

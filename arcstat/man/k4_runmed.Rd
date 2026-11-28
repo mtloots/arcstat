@@ -2,24 +2,54 @@
 % Please edit documentation in R/arcstat.R
 \name{k4_runmed}
 \alias{k4_runmed}
-\title{Running median with shrinking symmetric windows at the edges}
+\title{Running median, with the end rule of stats::runmed}
 \usage{
-k4_runmed(y, w = 9L)
+k4_runmed(y, w = 9L, endrule = c("tukey", "median", "keep", "truncated"))
 }
 \arguments{
-\item{y}{numeric vector}
+\item{y}{numeric vector, finite (\code{NA}, \code{NaN} and infinite values are refused, as
+\code{stats::runmed(na.action = "fail")} refuses \code{NA}).}
 
-\item{w}{odd window width}
+\item{w}{window width, at least one.}
+
+\item{endrule}{\code{"tukey"} (or \code{"median"}), \code{"keep"} or \code{"truncated"}.}
 }
 \value{
 A numeric vector the same length as \code{y}.
 }
 \description{
-Running median with shrinking symmetric windows at the edges
+The one running median of the package: every routine that presmooths a trace (\code{k4_fit_nalr},
+the \code{med9-LS}, \code{med21-LS} and \code{arc} pipelines of \code{\link{k4_mv_boot}},
+\code{\link{k4_lmom_window}}) and the start heuristics of the batched fits call the same C routine.
+}
+\details{
+The window is \eqn{w = 2h + 1}. An even \code{w} is taken as \code{w + 1}, and a window longer than
+the series as the largest odd number not above \code{length(y)}, both as \code{\link[stats]{runmed}}
+does (without its warning). Point \eqn{i} with \eqn{h < i \le n - h} gets the median of
+\eqn{y_{i-h}, \dots, y_{i+h}}. The first and last \eqn{h} points depend on \code{endrule}:
+\describe{
+  \item{\code{"tukey"} (default; \code{"median"} is a synonym)}{Tukey's end rule, that of
+    \code{stats::runmed(y, w, endrule = "median")} (\code{\link[stats]{smoothEnds}}), to the last bit:
+    the \eqn{j}-th point from either end, \eqn{2 \le j \le h}, is the median of the \eqn{2j - 1} points
+    that reach that end, and the end point is the median of \eqn{y_1}, \eqn{s_2} and
+    \eqn{s_2 - 2(s_3 - s_2)}. A monotone series is returned unchanged.}
+  \item{\code{"keep"}}{the first and last \eqn{h} points are returned unchanged, as
+    \code{endrule = "keep"}.}
+  \item{\code{"truncated"}}{the rule of arcstat 0.4.0 and earlier, kept to reproduce old results: the
+    window is cut to the points available, so it is not symmetric at the ends, and the median of what
+    remains is taken (the mean of the two middle values when their number is even). It pulls a
+    monotone end towards the interior. As in 0.4.0, the window is not shortened when it exceeds
+    the series.}
+}
+Up to version 0.4.0 the title of this page said "shrinking symmetric windows", which the code never
+did: it applied the truncated rule. That was also the only rule; \code{k4_lmom_window} had a second
+running median with Tukey's rule.
 }
 \examples{
-## the window shrinks symmetrically at the ends rather than padding, so the smoothed
-## series keeps the length of the original
-y <- c(1, 8, 2, 9, 3, 10, 4)
-length(k4_runmed(y, 3L)) == length(y)
+y <- c(1, 8, 2, 9, 3, 10, 4, 12, 13, 15)
+k4_runmed(y, 5L)
+all.equal(k4_runmed(y, 5L), as.numeric(stats::runmed(y, 5L, endrule = "median")))
+## a monotone series: unchanged under Tukey's rule, pulled in at the ends under the old rule
+k4_runmed(as.double(1:10), 5L)
+k4_runmed(as.double(1:10), 5L, endrule = "truncated")
 }

@@ -60,8 +60,9 @@ constrained one.}
 given \code{FALSE} whose fit has a nonzero slope is an error.}
 
 \item{gate}{the rule of the point fit. For \code{k4eq_boot}, \code{"best"} keeps a constrained
-replicate only if its refit, a local search from the fitted point, ends at an interior physical
-minimum; for \code{k4_boot}, \code{"best"} keeps a replicate only if its refit is physical
+replicate only if its refit ends at an interior physical minimum: on the whole locus a local search
+from the fitted point, with a tabulated locus the lowest interior physical minimum over the nodes of
+the piece (a profile, not a local search); for \code{k4_boot}, \code{"best"} keeps a replicate only if its refit is physical
 (\code{g1 > 0} and the tangent reading between 0 and \code{max(x)}). The others are \code{NaN}.
 Pass \code{"best"} when the point fit was made with \code{gate = "best"}.}
 
@@ -86,8 +87,9 @@ by the variable-projection search of \code{\link{k4_fit_varpro}} from the fitted
 its own box and, where the point fit is the generalised extreme value submodel, with \eqn{h} held at
 zero. \code{k4eq_boot} does the same for a fit of \code{\link{k4eq_fit}}, refitted on the piece of
 the locus it lies on. Replicate \eqn{b} of a run draws from its own stream, determined by the run's
-seed and \eqn{b} alone, so the result does not depend on the number of threads or on which other runs
-are in the call.
+seed and \eqn{b} alone, so the result does not depend on the number of threads. With a single
+\code{seed} run \eqn{r} uses \code{seed + r - 1}, so dropping an earlier run changes the streams of
+the later ones; pass one seed per run to make each run independent of the others in the call.
 }
 \details{
 Every replicate is fitted under the settings of the point fit: the same box or bounds and locus, the

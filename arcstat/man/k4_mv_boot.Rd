@@ -13,11 +13,14 @@ k4_mv_boot(
   seed = 4207L,
   bounds = c(-0.98, 0.95, 0, 4),
   maxit = 1500L,
-  drift = FALSE
+  drift = FALSE,
+  endrule = c("tukey", "median", "keep", "truncated"),
+  arcstarts = c("multi", "single"),
+  arcquad = c("quantile", "gl")
 )
 }
 \arguments{
-\item{x, y}{the logged curve}
+\item{x, y}{the logged curve (finite)}
 
 \item{cut}{transient cutoff in the units of \code{x}; \code{-Inf} excises nothing}
 
@@ -27,32 +30,81 @@ k4_mv_boot(
 
 \item{bounds}{the admissible shape box \code{(k_lo, k_hi, h_lo, h_hi)}}
 
-\item{maxit}{Nelder--Mead iteration cap of a replicate refit}
+\item{maxit}{Nelder--Mead iteration cap of a replicate refit of the least-squares pipelines}
 
 \item{drift}{\code{TRUE} lets \code{med9-LS}, \code{med21-LS} and \code{arc} carry the linear drift
 that the other five pipelines always carry. With \code{FALSE} the spread between pipelines is
 mostly the effect of leaving the drift out.}
+
+\item{endrule}{end rule of every running median of the call (window 9 and 21 presmoothing, the arc
+pipeline, and the start grid); see \code{\link{k4_runmed}}. Up to 0.4.0 it was \code{"truncated"}.}
+
+\item{arcstarts}{\code{"multi"} or \code{"single"}: how the arc pipeline is started (above).}
+
+\item{arcquad}{integration of the model band lengths of the arc pipeline, \code{"quantile"} or the
+\code{"gl"} rule of 0.4.0 (see \code{\link{k4_band_model}}).}
 }
 \value{
-\code{list(a_pt, A)}: the eight named point estimates, and the \code{B} by eight
-  matrix of replicate readings (\code{NULL} when \code{B = 0})
+\code{list(a_pt, A, arc_fit)}: the eight named point estimates, the \code{B} by eight
+  matrix of replicate readings (\code{NULL} when \code{B = 0}), and the point fit of the arc pipeline,
+  \code{c(g0, g1, mu, sg, k, h, obj, m)} (\code{obj} its objective, \code{m} its drift slope).
 }
 \description{
 All eight pipelines report the standard tangent reading from the same trace: the
 variable-projection least-squares fit with its GEV submodel selection (\code{LS}), running
-medians of window nine and twenty-one followed by least squares of the curve without drift
-(\code{med9-LS}, \code{med21-LS}), the banded arc-length estimator (\code{arc}), the GEV
+medians of window nine and twenty-one followed by least squares (\code{med9-LS}, \code{med21-LS};
+without drift unless \code{drift = TRUE}), the banded arc-length estimator (\code{arc}), the GEV
 submodel in its own right (\code{GEV-LS}), the selection fit past the run's measured
 transient cutoff (\code{transient-excised}), and the selection fit on each half-density
 index grid (\code{grid-odd}, \code{grid-even}). Every pipeline searches the box
-\code{bounds}, with \eqn{h} itself as the coordinate and starts on both sides of zero, so pass
-the box of the run's own point fit. Point estimates use the full start grid; a replicate starts
-from its pipeline's own point fit. Resampling indices come from per-replicate
+\code{bounds}, with \eqn{h} itself as the coordinate and starts on both sides of zero where the box allows them, so pass
+the box of the run's own point fit. Resampling indices come from per-replicate
 splitmix64 streams, so the result is identical whatever the OpenMP thread count and
 identical between the R and Python fronts.
+}
+\details{
+Starts. The least-squares pipelines take their point fits from a start grid (placed with the help of a
+running median of window 21 with the end rule \code{endrule}), and a replicate refits each of them
+from its own point fit. The objective of the banded arc-length pipeline has several local minima on
+real runs, and one local search lands in a minimum that depends on its start (on Peanut-1 of the
+induction archive the reading moved by 0.4 h between starts). With \code{arcstarts = "multi"} (the
+default) it is fitted from several base curves: at the point fit the \code{med9-LS} fit, the
+least-squares fit of pipeline \code{LS} (the selected one; the least-squares start of the paper's
+Algorithm 1), the \code{med21-LS} fit and the \code{GEV-LS} fit. From these bases further starts are
+laid: every shape of a grid of up to 99 that lies in \code{bounds} (\eqn{k} at nine values including both
+ends of \code{bounds}, \eqn{h} at eleven from -8 to 3) at three amplitudes (the plateau \eqn{g_1} times 1, 3 and 9, with location and scale placing the
+rise where the base rises and the curve passing through the base curve at both ends of the data). Each
+base, and in each amplitude the eight grid starts of lowest objective, are searched by restarted
+Nelder--Mead refined by Levenberg--Marquardt, with the shape clamped to \code{bounds}, and the lowest
+objective is kept. In a replicate the starts are the pipeline's own point fit and the same four fits
+of the replicate, without the grid. The order is fixed and a tie keeps the earlier start, so the result
+does not depend on the thread count. This is a careful search, not a certified global minimum. The
+amplitude starts are there because the band lengths see only the size of the slope: with drift a
+curve that rises more steeply over a falling line can match a rising one, and on real runs such a
+curve, with a negative slope \code{m}, is sometimes the lowest minimum (\code{arc_fit} returns
+\code{m}). \code{arcstarts = "single"} is the search of 0.4.0: one start (the \code{med9-LS} fit; in a
+replicate the point fit), Nelder--Mead twice. With \code{"multi"} a replicate of the arc pipeline is fitted
+only when its point fit succeeded; with \code{"single"}, as in 0.4.0, whenever the \code{med9-LS} point
+fit succeeded.
+
+Other rules. The point fits of the least-squares pipelines take the lowest physical minimum of the start
+grid (\code{g1 > 0} and the tangent reading inside the data) and fall back to the lowest minimum when
+none is physical; their replicates are local refits without that rule. The default \code{bounds} has
+\eqn{h \ge 0}, so by default \eqn{h} is searched on one side of zero only; pass a box with
+\eqn{h_{lo} < 0} (as \code{k4_fit} does by default) to search both. \code{transient-excised},
+\code{grid-odd} and \code{grid-even} are \code{NaN} when 30 or fewer points remain, and no replicate is
+drawn (all of \code{A} is \code{NaN}) when the free \code{LS} point fit fails.
+
+Reproducing 0.4.0: \code{endrule = "truncated", arcstarts = "single", arcquad = "gl"} gives the
+result of \code{k4_mv_boot} of arcstat 0.4.0 to the last bit (the end rule then also places the start
+grid, as it did in 0.4.0).
 }
 \examples{
 x <- seq(0, 20, length.out = 120)
 y <- 1 + 300 * k4_cdf(x, 8, 2.5, 0.2, 0.4) + 2 * sin(9871 * seq_along(x))
-k4_mv_boot(x, y, B = 0L, maxit = 300L)$a_pt
+k4_mv_boot(x, y, B = 0L, maxit = 300L, arcstarts = "single")$a_pt
+\donttest{
+## the multi-start arc pipeline (the default) takes tens of seconds
+k4_mv_boot(x, y, B = 0L, maxit = 300L)$arc_fit
+}
 }

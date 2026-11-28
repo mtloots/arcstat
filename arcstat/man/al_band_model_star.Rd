@@ -11,8 +11,8 @@ al_band_model_star(sigma, a = 0.05, b = 0.95, nodes = 400)
 
 \item{a, b}{the probability band.}
 
-\item{nodes}{number of Simpson nodes across the band; the exponential expectation uses a
-64-point Gauss-Laguerre rule, which is exact to machine precision for this integrand.}
+\item{nodes}{number of Simpson nodes across the band; the exponential expectation uses an
+80-node Gauss--Legendre rule on a mapped half-line, its weights normalised to sum to one.}
 }
 \value{
 the spacing-corrected model band arc length at \code{sigma}.

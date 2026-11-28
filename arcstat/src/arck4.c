@@ -19,7 +19,7 @@ static int cmp_d(const void *a, const void *b) {
   double x = *(const double *)a, y = *(const double *)b;
   return (x > y) - (x < y);
 }
-static double med_of(double *buf, int m) {          /* buf is scratch, m <= 64 */
+static double med_of(double *buf, int m) {          /* buf is scratch, sorted in place */
   qsort(buf, (size_t)m, sizeof(double), cmp_d);
   return (m % 2) ? buf[m / 2] : 0.5 * (buf[m / 2 - 1] + buf[m / 2]);
 }
@@ -139,18 +139,73 @@ void arck4_tau34(const double *k, const double *h, const int *nodes, double *out
   out[0] = l3 / l2; out[1] = l4 / l2; out[2] = l1; out[3] = l2;
 }
 
-/* ---------- running median (shrinking symmetric window at the edges) ------------------------ */
-void arck4_runmed(const double *y, const int *n, const int *w, double *out) {
-  int N = *n, half = (*w) / 2;
-  double buf[129];
-  for (int i = 0; i < N; i++) {
-    int lo = i - half, hi = i + half;
-    if (lo < 0) lo = 0;
-    if (hi > N - 1) hi = N - 1;
-    int m = hi - lo + 1; if (m > 129) m = 129;
-    memcpy(buf, y + lo, (size_t)m * sizeof(double));
-    out[i] = med_of(buf, m);
+/* ---------- the running median of the package -----------------------------------------------
+   ONE routine, used by every caller (presmoothing, the multiverse pipelines, the windowed L-moment
+   match and the start heuristics). The window is w = 2h + 1; an even w is taken as w + 1 and a window
+   longer than the series as the largest odd number not above n, both as stats::runmed does. Points
+   h .. n-1-h get the median of y[i-h .. i+h]. The ends depend on `rule`:
+     ARC_RM_TUKEY     (0) Tukey's end rule, exactly that of stats::runmed(endrule = "median")
+                          (R's smoothEnds): for j = 1 .. h-1 the j-th point from either end is the median
+                          of the 2j+1 values that reach that end (taken from the series with its ends
+                          kept, which at those positions is the data itself), and the end point is
+                          med3(y_1, s_2, s_2 - 2 (s_3 - s_2)), with the same arithmetic as R, so that the
+                          two agree to the last bit. A monotone series comes back unchanged.
+     ARC_RM_KEEP      (1) the first and last h points are returned unchanged (endrule = "keep").
+     ARC_RM_TRUNCATED (2) the rule of arcstat 0.4.0 and earlier: the window is cut to the points available,
+                          so it is not symmetric at the ends, and the median of what remains is taken (the
+                          mean of the two middle values when that is even). Kept to reproduce old results
+                          exactly; it pulls a monotone end towards the interior. Here, as in 0.4.0, the
+                          window is not reduced when it exceeds n. (0.4.0 also took only the first 129
+                          values of a window longer than 129; that defect is not reproduced.)
+   y must be finite (the fronts refuse NA, NaN and Inf); the routine allocates its own scratch and
+   leaves `out` equal to y if that fails. */
+static double r_med3(double a, double b, double c) {    /* R's med3, branch for branch */
+  double m = b;
+  if (a < b) { if (c < b) m = (a >= c) ? a : c; }
+  else       { if (c > b) m = (a <= c) ? a : c; }
+  return m;
+}
+void arc_runmed(const double *y, int n, int w, int rule, double *out) {
+  if (n <= 0) return;
+  memcpy(out, y, (size_t)n * sizeof(double));
+  if (w < 1) return;
+  int h = w / 2;                                         /* an even w becomes w + 1 */
+  if (rule != ARC_RM_TRUNCATED && 2 * h + 1 > n) h = (n - 1) / 2;
+  if (h < 1) return;
+  double *b = (double *)malloc((size_t)(2 * h + 1 + n) * sizeof(double));
+  if (!b) return;
+  if (rule == ARC_RM_TRUNCATED) {
+    for (int i = 0; i < n; i++) {
+      int lo = i - h, hi = i + h;
+      if (lo < 0) lo = 0;
+      if (hi > n - 1) hi = n - 1;
+      int m = hi - lo + 1;
+      memcpy(b, y + lo, (size_t)m * sizeof(double));
+      out[i] = med_of(b, m);
+    }
+    free(b); return;
   }
+  int ww = 2 * h + 1;
+  for (int i = h; i < n - h; i++) {
+    memcpy(b, y + i - h, (size_t)ww * sizeof(double));
+    out[i] = med_of(b, ww);
+  }
+  if (rule == ARC_RM_TUKEY) {
+    /* smoothEnds(sm, k = 2h + 1) applied to the series with its ends kept: t is that series */
+    double *t = b + ww;
+    memcpy(t, out, (size_t)n * sizeof(double));
+    for (int j = 1; j < h; j++) {
+      memcpy(b, t, (size_t)(2 * j + 1) * sizeof(double)); out[j] = med_of(b, 2 * j + 1);
+      memcpy(b, t + n - 2 * j - 1, (size_t)(2 * j + 1) * sizeof(double)); out[n - 1 - j] = med_of(b, 2 * j + 1);
+    }
+    out[0]     = r_med3(t[0],     out[1],     out[1] - 2.0 * (out[2] - out[1]));
+    out[n - 1] = r_med3(t[n - 1], out[n - 2], out[n - 2] - 2.0 * (out[n - 3] - out[n - 2]));
+  }
+  free(b);
+}
+/* .C entry: rule as above */
+void arck4_runmed(const double *y, const int *n, const int *w, const int *rule, double *out) {
+  arc_runmed(y, *n, *w, *rule, out);
 }
 
 /* ---------- band arc lengths ----------------------------------------------------------------
@@ -178,17 +233,105 @@ static double band_model_one_d(const double *th, double m, double a, double b, i
   }
   return s;
 }
-static double band_model_one(const double *th, double a, double b, int nodes,
-                             const double *x01, const double *w01, double p) {
-  return band_model_one_d(th, 0.0, a, b, nodes, x01, w01, p);
+/* ---- the band arc length in the quantile domain (quad = 1, from 0.4.1) ----
+ * The Gauss-Legendre rule above is accurate where the density is smooth across the band, but the kappa
+ * density has a power singularity at an end of its support: at the lower end x_L when h > 0 it behaves
+ * like (x - x_L)^((1-h)/h), which for h near one is a near-jump from 0 and for h > 1 is infinite, and
+ * at the upper end x_U = mu + sg/k when k > 0 like (x_U - x)^(1/k - 1). With a fixed rule the band
+ * containing such an end is integrated with an error that jumps whenever the end crosses a node, so the
+ * objective of the banded fit is discontinuous there (by 0.3 on Baobab-1 of the induction archive, at
+ * h = 0.92) and a local search stops at the jumps. Here the curve is integrated in u = F(x): with q the
+ * quantile density and drift m the element is sqrt(dx^2 + dy^2) = du * |(q, g1 + m q)|, and
+ *      q(u) = sg w^(k-1) u^(h-1),   w = (1 - u^h)/h,
+ * has only algebraic end singularities in u, which the double-exponential rule integrates to near full
+ * precision. Below the median the levels are carried as u, above it as 1 - u (from the survival
+ * function), so that no level loses precision near either end; a band across the median is split there.
+ * Outside the effective support (below) the curve is the straight line of slope m, whose length is exact.
+ * With p = Inf the element max(|dx|, |dy|) has a kink where the slope crosses one, which neither rule
+ * resolves; there the error is of the order of 1e-5 relative. */
+static double k4_x_of_lw(double lw, double mu, double sg, double k);
+static void k4_lF(double x, double mu, double sg, double k, double h, double *lu, double *lv) {
+  double y, z; k4_y(x, mu, sg, k, &y, &z);           /* log F and log(1 - F), accurate at both ends */
+  double lF;
+  if (!(y >= 0.0) || y == HUGE_VAL) lF = -HUGE_VAL;
+  else if (fabs(h) < K4_EPS) lF = -y;
+  else { double u = 1.0 - h * y; lF = (u <= 0.0) ? ((h > 0.0) ? -HUGE_VAL : 0.0) : log1p(-h * y) / h; }
+  *lu = lF;
+  *lv = (lF == -HUGE_VAL) ? 0.0 : (lF > -0.6931471805599453 ? log(-expm1(lF)) : log1p(-exp(lF)));
 }
+#define BQ_K 48
+#define BQ_DT (1.0 / 12.0)
+/* DE rule between two ends given by the logs of their levels; side 0: the variable is s = log u (both
+ * ends at u <= 1/2), side 1: s = log(1 - u) (both at u >= 1/2). In s the element is
+ * du = exp(s) ds, and the integrand q exp(s) = sg w^(k-1) u^h (times u/(1-u) on side 1) is smooth: the
+ * end singularity of the density is gone (it is the factor u^h), and the double-exponential tail of
+ * h <= 0, where q grows like 1/u, becomes the slowly varying (-s)^(k-1). */
+static double band_q_de1(const double *th, double m, double sa, double sb, int side, double p) {
+  double W = sb - sa;
+  if (!(W > 0.0)) return 0.0;
+  double g1 = th[1], sg = th[3], k = th[4], h = th[5], acc = 0.0, lsg = log(sg), lW = log(W);
+  for (int i = -BQ_K; i <= BQ_K; i++) {
+    double t = BQ_DT * i, z = M_PI * sinh(t);
+    double lp = z > 0.0 ? -log1p(exp(-z)) : z - log1p(exp(z)), lm = lp - z;   /* log sigma, log(1-sigma) */
+    double sv = (i <= 0) ? sa + W * exp(lp) : sb - W * exp(lm);
+    if (!(sv > sa) || !(sv < sb)) continue;
+    double lu, lv;
+    if (side) { lv = sv; lu = log1p(-exp(sv)); } else { lu = sv; lv = log1p(-exp(sv)); }
+    double ldu = sv + lW + lp + lm + log(M_PI * cosh(t) * BQ_DT);   /* log |du| = s + log ds */
+    double lq = lsg + (k - 1.0) * k4_lw(lu, lv, h) + (h - 1.0) * lu;
+    double X = exp(lq + ldu), Y = g1 * exp(ldu) + m * X, e = pnorm2(X, Y, p);
+    if (isfinite(e)) acc += e;
+  }
+  return acc;
+}
+/* the range of s is cut at 1, 3, 9, ... below its upper end (ends at most 1/2, so s <= log 1/2), so that
+ * a long range into a tail does not leave the rise between sparse nodes */
+static double band_q_de(const double *th, double m, double lua, double lub, double lva, double lvb,
+                        int side, double p) {
+  double sa = side ? lvb : lua, sb = side ? lva : lub, acc = 0.0, step = 1.0;
+  if (!(sb > sa)) return 0.0;
+  while (sb - sa > step) { acc += band_q_de1(th, m, sb - step, sb, side, p); sb -= step; step *= 3.0; }
+  return acc + band_q_de1(th, m, sa, sb, side, p);
+}
+static double band_model_q(const double *th, double m, double a, double b, double p) {
+  double mu = th[2], sg = th[3], k = th[4], h = th[5];
+  /* The effective support [L, U]: the quantiles at levels 1e-280 and 1 - 1e-280. Beyond them the curve
+   * departs from its asymptotes by less than g1 1e-280 and is the straight line of slope m to double
+   * precision, while every level inside is representable, in u below the median and in 1 - u above it
+   * (in the double-exponential left tail of h <= 0 the level underflows long before the curve rises). */
+  const double le = -644.72382603833279;            /* log 1e-280 */
+  double L = k4_x_of_lw(k4_lw(le, -1e-280, h), mu, sg, k), U = k4_x_of_lw(k4_lw(-1e-280, le, h), mu, sg, k);
+  if (k > K4_EPS && U > mu + sg / k) U = mu + sg / k;
+  double c = a > L ? a : L, e = b < U ? b : U, s = 0.0, flat = pnorm2(1.0, m, p);
+  if (!(c < e) || !isfinite(c) || !isfinite(e)) return (b - a) * flat;
+  if (c > a) s += (c - a) * flat;
+  if (e < b) s += (b - e) * flat;
+  double luc, lvc, lue, lve;
+  if (c == L) { luc = le; lvc = -1e-280; } else k4_lF(c, mu, sg, k, h, &luc, &lvc);
+  if (e == U) { lue = -1e-280; lve = le; } else k4_lF(e, mu, sg, k, h, &lue, &lve);
+  if (luc < le) { luc = le; lvc = -1e-280; }
+  if (lve < le) { lve = le; lue = -1e-280; }
+  const double l2 = -0.6931471805599453;
+  if (lue <= l2) s += band_q_de(th, m, luc, lue, lvc, lve, 0, p);
+  else if (luc >= l2) s += band_q_de(th, m, luc, lue, lvc, lve, 1, p);
+  else {
+    s += band_q_de(th, m, luc, l2, lvc, l2, 0, p);
+    s += band_q_de(th, m, l2, lue, l2, lve, 1, p);
+  }
+  return s;
+}
+static double band_model_any(const double *th, double m, double a, double b, int nodes,
+                             const double *x01, const double *w01, double p, int quad) {
+  return quad ? band_model_q(th, m, a, b, p) : band_model_one_d(th, m, a, b, nodes, x01, w01, p);
+}
+/* quad: 0 the Gauss-Legendre rule of 0.4.0, 1 the quantile-domain rule */
 void arck4_band_model(const double *theta, const double *breaks, const int *J,
-                      const int *nodes, const double *p, double *out) {
+                      const int *nodes, const double *p, const int *quad, double *out) {
   int n = *nodes;
   double *x = (double *)malloc((size_t)n * sizeof(double));
   double *w = (double *)malloc((size_t)n * sizeof(double));
   gl01(n, x, w);
-  for (int j = 0; j < *J; j++) out[j] = band_model_one(theta, breaks[j], breaks[j+1], n, x, w, *p);
+  for (int j = 0; j < *J; j++) out[j] = band_model_any(theta, 0.0, breaks[j], breaks[j+1], n, x, w, *p, *quad);
   free(x); free(w);
 }
 void arck4_band_sample(const double *x, const double *y, const int *n,
@@ -259,7 +402,7 @@ void arck4_readings(const double *theta, const int *grid, double *out) {
 /* ---------- deterministic Nelder-Mead -------------------------------------------------------- */
 static void nelder_mead(objfn f, const void *ctx, int d, const double *start, int maxit,
                         double *xout, double *fout) {
-  double S[8][7], fv[8];                                    /* d <= 6 */
+  double S[8][7], fv[8];                                    /* d <= 7 */
   int n1 = d + 1;
   for (int i = 0; i < n1; i++) {
     for (int j = 0; j < d; j++) S[i][j] = start[j];
@@ -460,7 +603,7 @@ void arck4_fit_nls(const double *x, const double *y, const int *n,
 }
 typedef struct { const double *A; const double *breaks; int J; int nodes;
                  const double *x01, *w01; double x0, y0, lambda, p;
-                 const double *bnd; int drift; } na_ctx;   /* bnd: h searched directly in that box; NULL: log h */
+                 const double *bnd; int drift, quad; } na_ctx;   /* bnd: h searched directly in that box; NULL: log h */
 static double na_obj(const double *p, const void *vc) {
   const na_ctx *c = (const na_ctx *)vc;
   double th[6]; untrans(p, th);
@@ -470,52 +613,303 @@ static double na_obj(const double *p, const void *vc) {
   } else if (th[4] < -0.9 || th[4] > 0.9 || th[5] < 0.02 || th[5] > 3.0) return 1e12;
   double s = 0.0, m = c->drift ? p[6] : 0.0;
   for (int j = 0; j < c->J; j++) {
-    double S = band_model_one_d(th, m, c->breaks[j], c->breaks[j+1], c->nodes, c->x01, c->w01, c->p);
+    double S = band_model_any(th, m, c->breaks[j], c->breaks[j+1], c->nodes, c->x01, c->w01, c->p, c->quad);
     s += (S - c->A[j]) * (S - c->A[j]);
   }
   double anc = c->y0 - (th[0] + m * c->x0 + th[1] * k4_F(c->x0, th[2], th[3], th[4], th[5]));
   s += c->lambda * anc * anc;
   return isfinite(s) ? s : 1e12;
 }
+/* The data side of the banded fit: the presmoothed polyline, its band arc lengths and the baseline
+ * anchor. The anchor is the median of the smoothed readings in the first three per cent of the points
+ * (at least three), placed at the last of them. (Up to 0.4.0 at most the first 129 points were used,
+ * which departs from the three per cent on series longer than 4300 points.) */
+typedef struct { double *ys, *br, *A, x01[60], w01[60]; na_ctx c; } na_data;
+static int na_setup(const double *x, const double *y, int N, int nJ, double lambda, int w, double p,
+                    const double *bnd, int drift, int rule, int quad, na_data *D) {
+  int nodes = 60;
+  D->ys = (double *)malloc((size_t)N * sizeof(double));
+  D->br = (double *)malloc((size_t)(nJ + 1) * sizeof(double));
+  D->A  = (double *)malloc((size_t)nJ * sizeof(double));
+  int n0 = (int)(0.03 * N); if (n0 < 3) n0 = 3; if (n0 > N) n0 = N;
+  double *buf = (double *)malloc((size_t)(n0 > 0 ? n0 : 1) * sizeof(double));
+  if (!D->ys || !D->br || !D->A || !buf || N < 2 || nJ < 1) {
+    free(D->ys); free(D->br); free(D->A); free(buf); D->ys = D->br = D->A = NULL; return 0;
+  }
+  arc_runmed(y, N, w, rule, D->ys);
+  for (int j = 0; j <= nJ; j++) D->br[j] = x[0] + (x[N-1] - x[0]) * (double)j / nJ;
+  D->br[nJ] += 1e-9 * (x[N-1] - x[0]);
+  arck4_band_sample(x, D->ys, &N, D->br, &nJ, &p, D->A);
+  memcpy(buf, D->ys, (size_t)n0 * sizeof(double));
+  double y0 = med_of(buf, n0), x0 = x[n0 - 1];
+  free(buf);
+  gl01(nodes, D->x01, D->w01);
+  na_ctx c = { D->A, D->br, nJ, nodes, D->x01, D->w01, x0, y0, lambda, p, bnd, drift, quad };
+  D->c = c;
+  return 1;
+}
+static void na_free(na_data *D) { free(D->ys); free(D->br); free(D->A); }
+
+/* The search objective of the polished fit. In the box the shape is clamped to it and the squared
+ * distance outside is added, scaled, so that the simplex can slide along a face of the box (with the
+ * plain objective, 1e12 outside, it collapses there, and on real runs the minimum often lies on the face
+ * k = k_lo). At a point of the box this is the objective itself. */
+static double na_objc(const double *p, const void *vc) {
+  const na_ctx *c = (const na_ctx *)vc;
+  if (!c->bnd) return na_obj(p, vc);
+  double q[7];
+  memcpy(q, p, (size_t)(c->drift ? 7 : 6) * sizeof(double));
+  double k = fmin(fmax(p[4], c->bnd[0]), c->bnd[1]), h = fmin(fmax(p[5], c->bnd[2]), c->bnd[3]);
+  double pen = (p[4] - k) * (p[4] - k) + (p[5] - h) * (p[5] - h);
+  q[4] = k; q[5] = h;
+  double f = na_obj(q, vc);
+  return pen > 0.0 ? f + 100.0 * (1.0 + fabs(f)) * pen : f;
+}
+static void na_clamp(const na_ctx *c, double *p) {
+  if (!c->bnd) return;
+  p[4] = fmin(fmax(p[4], c->bnd[0]), c->bnd[1]); p[5] = fmin(fmax(p[5], c->bnd[2]), c->bnd[3]);
+}
+/* The residuals of the banded objective, r_j = S_j - A_j (j < J) and r_J = sqrt(lambda) (anchor misfit),
+ * at a point of the box (bnd set). Returns 0 where the objective is not finite or the point leaves the box. */
+static int na_res(const double *p, const na_ctx *c, double *r) {
+  double th[6]; untrans(p, th); th[5] = p[5];
+  if (!(th[4] >= c->bnd[0] && th[4] <= c->bnd[1] && th[5] >= c->bnd[2] && th[5] <= c->bnd[3])) return 0;
+  double m = c->drift ? p[6] : 0.0;
+  for (int j = 0; j < c->J; j++)
+    r[j] = band_model_any(th, m, c->breaks[j], c->breaks[j+1], c->nodes, c->x01, c->w01, c->p, c->quad) - c->A[j];
+  r[c->J] = sqrt(c->lambda) * (c->y0 - (th[0] + m * c->x0 + th[1] * k4_F(c->x0, th[2], th[3], th[4], th[5])));
+  for (int j = 0; j <= c->J; j++) if (!isfinite(r[j])) return 0;
+  return 1;
+}
+/* solve the d x d system A z = b (A symmetric positive definite) by Cholesky; 0 if not positive definite */
+static int na_chol(double A[7][7], const double *b, int d, double *z) {
+  double L[7][7] = {{0}};
+  for (int i = 0; i < d; i++) for (int j = 0; j <= i; j++) {
+    double s = A[i][j];
+    for (int k = 0; k < j; k++) s -= L[i][k] * L[j][k];
+    if (i == j) { if (!(s > 0.0)) return 0; L[i][i] = sqrt(s); }
+    else L[i][j] = s / L[j][j];
+  }
+  double t[7];
+  for (int i = 0; i < d; i++) { double s = b[i]; for (int k = 0; k < i; k++) s -= L[i][k] * t[k]; t[i] = s / L[i][i]; }
+  for (int i = d - 1; i >= 0; i--) { double s = t[i]; for (int k = i + 1; k < d; k++) s -= L[k][i] * z[k]; z[i] = s / L[i][i]; }
+  return 1;
+}
+/* Levenberg-Marquardt on the residuals, the shape projected onto the box, forward-difference Jacobian
+ * (stepping inwards at a face). Deterministic. p is improved in place; returns the objective at p
+ * (na_obj). Used only by the polished search, and only in the box (bnd set). */
+static double na_lm(const na_ctx *c, int d, double *p) {
+  int J1 = c->J + 1;
+  double r[64], rt[64], Jm[64][7], q[7], fb = na_obj(p, c);
+  if (!c->bnd || J1 > 64 || !na_res(p, c, r)) return fb;
+  double lam = 1e-3;
+  for (int it = 0; it < 200; it++) {
+    for (int i = 0; i < d; i++) {
+      double hstep = 1e-7 * fmax(1.0, fabs(p[i]));
+      memcpy(q, p, (size_t)d * sizeof(double));
+      if (i == 4 && q[4] + hstep > c->bnd[1]) hstep = -hstep;
+      if (i == 5 && q[5] + hstep > c->bnd[3]) hstep = -hstep;
+      q[i] += hstep;
+      if (!na_res(q, c, rt)) return fb;
+      for (int j = 0; j < J1; j++) Jm[j][i] = (rt[j] - r[j]) / hstep;
+    }
+    double A[7][7], g[7];
+    for (int a = 0; a < d; a++) {
+      g[a] = 0.0; for (int j = 0; j < J1; j++) g[a] += Jm[j][a] * r[j];
+      for (int b = 0; b <= a; b++) { double s = 0.0; for (int j = 0; j < J1; j++) s += Jm[j][a] * Jm[j][b]; A[a][b] = A[b][a] = s; }
+    }
+    int acc = 0;
+    for (int tr = 0; tr < 12 && !acc; tr++) {
+      double M[7][7], z[7], mg[7];
+      for (int a = 0; a < d; a++) { for (int b = 0; b < d; b++) M[a][b] = A[a][b]; M[a][a] += lam * (A[a][a] > 0.0 ? A[a][a] : 1e-12); mg[a] = -g[a]; }
+      if (na_chol(M, mg, d, z)) {
+        for (int a = 0; a < d; a++) q[a] = p[a] + z[a];
+        q[4] = fmin(fmax(q[4], c->bnd[0]), c->bnd[1]); q[5] = fmin(fmax(q[5], c->bnd[2]), c->bnd[3]);
+        double fq = na_obj(q, c);
+        if (fq < fb && na_res(q, c, rt)) {
+          double gain = fb - fq;
+          memcpy(p, q, (size_t)d * sizeof(double)); memcpy(r, rt, (size_t)J1 * sizeof(double)); fb = fq;
+          lam = fmax(lam * 0.2, 1e-12); acc = 1;
+          if (gain <= 1e-13 * fabs(fb)) return fb;
+          continue;
+        }
+      }
+      lam *= 10.0;
+    }
+    if (!acc) break;
+  }
+  return fb;
+}
+/* One start. polish = 0, the policy of 0.4.0: Nelder-Mead on the objective, then again from where it
+ * stopped, the better kept. polish = 1: the same on the search objective na_objc, the result clamped to
+ * the box, and then restarted from the best point until a restart lowers the objective by less than a
+ * relative 1e-10, at most NA_RESTARTS (5) times: the simplex of a 7-parameter search often collapses before a minimum,
+ * and a fresh simplex there costs little. In the box (bnd set) every Nelder-Mead result is refined by
+ * Levenberg-Marquardt on the residuals (na_lm), which follows the curved valleys of this objective where
+ * the simplex stalls. The value returned is the objective at the point returned. */
+#ifndef NA_RESTARTS
+#define NA_RESTARTS 5
+#endif
+static double na_one(const na_ctx *c, int d, const double *start, int polish, double *pb) {
+  double p1[7], f1, p2[7], f2;
+  objfn f = polish ? na_objc : na_obj;
+  nelder_mead(f, c, d, start, 2000, p1, &f1);
+  nelder_mead(f, c, d, p1, 2000, p2, &f2);
+  double fb = f2 < f1 ? f2 : f1;
+  memcpy(pb, f2 < f1 ? p2 : p1, (size_t)d * sizeof(double));
+  if (!polish) return fb;
+  na_clamp(c, pb); fb = na_obj(pb, c);
+  if (c->bnd) fb = na_lm(c, d, pb);
+  for (int r = 0; r < NA_RESTARTS && fb < 1e11; r++) {
+    nelder_mead(f, c, d, pb, 2000, p1, &f1);
+    na_clamp(c, p1); f1 = na_obj(p1, c);
+    if (c->bnd) f1 = na_lm(c, d, p1);
+    if (!(f1 < fb)) break;
+    double gain = fb - f1;
+    fb = f1; memcpy(pb, p1, (size_t)d * sizeof(double));
+    if (gain <= 1e-10 * fabs(fb)) break;
+  }
+  return fb;
+}
+/* Several starts (rows of `start`, ns of them, each of length d): each is fitted by na_one and the lowest
+ * objective is kept, the first in order on a tie, so that the result does not depend on scheduling. */
+static double na_multi(const na_ctx *c, int d, const double *start, int ns, int polish, double *pb) {
+  double fb = HUGE_VAL, p[7];
+  for (int i = 0; i < d; i++) pb[i] = NAN;
+  for (int s = 0; s < ns; s++) {
+    double f = na_one(c, d, start + (size_t)s * d, polish, p);
+    if (f < fb) { fb = f; memcpy(pb, p, (size_t)d * sizeof(double)); }
+  }
+  return fb;
+}
+static void na_out(const double *pb, double fb, const double *bnd, int drift, double *out) {
+  untrans(pb, out);
+  if (bnd) { out[5] = pb[5]; out[7] = drift ? pb[6] : 0.0; }
+  out[6] = fb;
+}
+
 /* bnd NULL: the published fit, log h in the last coordinate. Otherwise bnd = (k_lo, k_hi, h_lo, h_hi)
  * and start carries h itself, so that negative h can be reached; with drift the curve carries a linear
- * term whose slope is start[6] and out[7]. */
-void arck4_fit_nalr_box(const double *x, const double *y, const int *n, const int *J,
-                        const double *lambda, const int *w, const double *p, const double *bnd,
-                        const int *drift, const double *start, double *out) {
-  int N = *n, nJ = *J, nodes = 60;
-  double *ys = (double *)malloc((size_t)N * sizeof(double));
-  arck4_runmed(y, n, w, ys);
-  double *br = (double *)malloc((size_t)(nJ + 1) * sizeof(double));
-  for (int j = 0; j <= nJ; j++) br[j] = x[0] + (x[N-1] - x[0]) * (double)j / nJ;
-  br[nJ] += 1e-9 * (x[N-1] - x[0]);
-  double *A = (double *)malloc((size_t)nJ * sizeof(double));
-  arck4_band_sample(x, ys, n, br, J, p, A);
-  /* baseline anchor: median of the smoothed early 3 per cent */
-  int n0 = (int)(0.03 * N); if (n0 < 3) n0 = 3;
-  double buf[129]; int m = n0 > 129 ? 129 : n0;
-  memcpy(buf, ys, (size_t)m * sizeof(double));
-  double y0 = med_of(buf, m), x0 = x[m - 1];
-  double x01[60], w01[60];
-  gl01(nodes, x01, w01);
-  na_ctx c = { A, br, nJ, nodes, x01, w01, x0, y0, *lambda, *p, bnd, *drift };
-  int d = *drift ? 7 : 6;
-  double p1[7], f1, p2[7], f2;
-  nelder_mead(na_obj, &c, d, start, 2000, p1, &f1);
-  nelder_mead(na_obj, &c, d, p1, 2000, p2, &f2);
-  untrans(f2 < f1 ? p2 : p1, out);
-  if (bnd) {
-    out[5] = (f2 < f1 ? p2 : p1)[5];
-    out[7] = *drift ? (f2 < f1 ? p2 : p1)[6] : 0.0;
-  }
-  out[6] = (f2 < f1 ? f2 : f1);
-  free(ys); free(br); free(A);
+ * term whose slope is start[6] and out[7]. start holds *ns starts, row after row; rule is the end rule of
+ * the running median (arc_runmed); polish as na_one. With ns = 1, polish = 0 and the truncated rule this
+ * is the fit of 0.4.0. */
+void arck4_fit_nalr_ms(const double *x, const double *y, const int *n, const int *J,
+                       const double *lambda, const int *w, const double *p, const double *bnd,
+                       const int *drift, const int *rule, const int *quad, const double *start,
+                       const int *ns, const int *polish, double *out) {
+  na_data D;
+  int d = (bnd && *drift) ? 7 : 6;
+  for (int i = 0; i < (bnd ? 8 : 7); i++) out[i] = NAN;
+  if (!na_setup(x, y, *n, *J, *lambda, *w, *p, bnd, bnd ? *drift : 0, *rule, *quad, &D)) return;
+  double pb[7];
+  double fb = na_multi(&D.c, d, start, *ns, *polish, pb);
+  if (fb < HUGE_VAL) na_out(pb, fb, bnd, bnd ? *drift : 0, out);
+  na_free(&D);
 }
+/* The banded fit from a set of base curves, for the batched callers (the arc pipeline of k4_mv_boot).
+ * Its objective has several local minima on real runs, so one local search from one start is not enough.
+ * bases: nb rows (g0, g1, mu, sg, k, h, m), untransformed, each a fitted curve of the same data (rows
+ * with a non-finite entry, g1 <= 0, sg <= 0 or a shape outside the box are skipped).
+ * Candidates: every base, and from every base the curves with shape (k, h) on the grid
+ *     k in {k_lo, -0.95, -0.7, -0.4, -0.1, 0.2, 0.5, 0.8, k_hi},
+ *     h in {-8, -3, -1.5, -0.6, 0, 0.3, 0.6, 0.9, 1.3, 2, 3}
+ * (the points in the box; k_lo and k_hi are its ends, since on real runs the minimum often lies on the
+ * face k = k_lo) and amplitude g1 s, s in {1, 3, 9}: location and scale put the levels 0.25/s and 0.75/s
+ * at the base curve's quartiles, so that the curve rises where the base rises and, for s > 1, reaches its
+ * plateau beyond the data; g0 and m make it pass through the base curve at the first and last x (with no
+ * drift m = 0 and only the first is matched). The amplitude strata matter: the band lengths see only |dy|,
+ * so with drift a curve that rises more steeply over a falling line can match a rising curve, and on real
+ * runs such curves (s about 3.6, opposite drift) are sometimes the lowest minimum.
+ * The objective is evaluated at every candidate; every base, and in each stratum s the nk candidates with
+ * the lowest objective (ties to the earlier), are each fitted by polished Nelder-Mead (na_one), and the
+ * lowest objective is kept, the earlier start on a tie. Deterministic and serial. out as
+ * arck4_fit_nalr_ms (8 values). */
+static const double NA_GK[9] = {NAN, -0.95, -0.7, -0.4, -0.1, 0.2, 0.5, 0.8, NAN};   /* NAN: a box end */
+static const double NA_GH[11] = {-8, -3, -1.5, -0.6, 0, 0.3, 0.6, 0.9, 1.3, 2, 3};
+static const double NA_AMP[3] = {1.0, 3.0, 9.0};
+static int na_inbox(double k, double h, const double *b) { return k >= b[0] && k <= b[1] && h >= b[2] && h <= b[3]; }
+void arck4_fit_nalr_auto(const double *x, const double *y, const int *n, const int *J,
+                         const double *lambda, const int *w, const double *p, const double *bnd,
+                         const int *drift, const int *rule, const int *quad, const double *bases,
+                         const int *nb, const int *nk, double *out) {
+  na_data D;
+  int d = *drift ? 7 : 6, NB = *nb, NG = 9 * 11, NK = *nk, N = *n, per = 1 + 3 * NG;
+  for (int i = 0; i < 8; i++) out[i] = NAN;
+  if (NB < 1 || !na_setup(x, y, N, *J, *lambda, *w, *p, bnd, *drift, *rule, *quad, &D)) return;
+  double *S = (double *)malloc((size_t)NB * per * 7 * sizeof(double));
+  double *f = (double *)malloc((size_t)NB * per * sizeof(double));
+  int *st = (int *)malloc((size_t)NB * per * sizeof(int)), *used = (int *)malloc((size_t)NB * per * sizeof(int));
+  if (!S || !f || !st || !used) { free(S); free(f); free(st); free(used); na_free(&D); return; }
+  double x0 = x[0], xN = x[N - 1];
+  int m = 0;
+  for (int b = 0; b < NB; b++) {
+    const double *t = bases + (size_t)b * 7;
+    int ok = 1;
+    for (int i = 0; i < 7; i++) ok = ok && isfinite(t[i]);
+    if (!ok || !(t[1] > 0.0) || !(t[3] > 0.0) || !na_inbox(t[4], t[5], bnd)) continue;
+    double mb = *drift ? t[6] : 0.0;
+    double x25 = k4_q(0.25, t[2], t[3], t[4], t[5]), x75 = k4_q(0.75, t[2], t[3], t[4], t[5]);
+    double v0 = t[0] + mb * x0 + t[1] * k4_F(x0, t[2], t[3], t[4], t[5]);
+    double vN = t[0] + mb * xN + t[1] * k4_F(xN, t[2], t[3], t[4], t[5]);
+    {                                                   /* the base itself: stratum -1 */
+      double *r = S + (size_t)m * 7;
+      r[0] = t[0]; r[1] = log(t[1]); r[2] = t[2]; r[3] = log(t[3]); r[4] = t[4]; r[5] = t[5]; r[6] = mb;
+      f[m] = na_obj(r, &D.c); st[m] = -1; used[m] = 0; m++;
+    }
+    if (!isfinite(x25) || !isfinite(x75) || !(x75 > x25)) continue;
+    for (int a = 0; a < 3; a++) for (int g = 0; g < NG; g++) {
+      int gk = g / 11;
+      double k = gk == 0 ? bnd[0] : (gk == 8 ? bnd[1] : NA_GK[gk]), h = NA_GH[g % 11];
+      if (gk > 0 && gk < 8 && (k == bnd[0] || k == bnd[1])) continue;   /* no duplicate */
+      if (!na_inbox(k, h, bnd)) continue;
+      double z25 = k4_q(0.25 / NA_AMP[a], 0.0, 1.0, k, h), z75 = k4_q(0.75 / NA_AMP[a], 0.0, 1.0, k, h);
+      if (!isfinite(z25) || !isfinite(z75) || !(z75 > z25)) continue;
+      double sg = (x75 - x25) / (z75 - z25), mu = x25 - sg * z25, g1 = NA_AMP[a] * t[1];
+      if (!isfinite(mu) || !(sg > 0.0) || !isfinite(sg)) continue;
+      double r0 = v0 - g1 * k4_F(x0, mu, sg, k, h), rN = vN - g1 * k4_F(xN, mu, sg, k, h);
+      double mm = (*drift && xN > x0) ? (rN - r0) / (xN - x0) : 0.0, g0 = r0 - mm * x0;
+      if (!isfinite(g0) || !isfinite(mm)) continue;
+      double *r = S + (size_t)m * 7;
+      r[0] = g0; r[1] = log(g1); r[2] = mu; r[3] = log(sg); r[4] = k; r[5] = h; r[6] = mm;
+      f[m] = na_obj(r, &D.c); st[m] = a; used[m] = 0; m++;
+    }
+  }
+  double fb = HUGE_VAL, pb[7], pc[7], q[7];
+  for (int i = 0; i < m; i++) if (st[i] < 0) {          /* every base, in order */
+    memcpy(q, S + (size_t)i * 7, sizeof q);
+    double fv = na_one(&D.c, d, q, 1, pc);
+    if (fv < fb) { fb = fv; memcpy(pb, pc, sizeof pc); }
+  }
+  for (int a = 0; a < 3; a++) for (int r = 0; r < NK; r++) {   /* the nk lowest of each stratum */
+    int c = -1;
+    for (int i = 0; i < m; i++) if (st[i] == a && !used[i] && (c < 0 || f[i] < f[c])) c = i;
+    if (c < 0 || !(f[c] < 1e11)) break;
+    used[c] = 1;
+    memcpy(q, S + (size_t)c * 7, sizeof q);
+    double fv = na_one(&D.c, d, q, 1, pc);
+    if (fv < fb) { fb = fv; memcpy(pb, pc, sizeof pc); }
+  }
+  if (fb < HUGE_VAL) na_out(pb, fb, bnd, *drift, out);
+  free(S); free(f); free(st); free(used); na_free(&D);
+}
+/* the objective at nq parameter vectors (rows of par, transformed as the optimiser sees them) */
+void arck4_nalr_obj(const double *x, const double *y, const int *n, const int *J,
+                    const double *lambda, const int *w, const double *p, const double *bnd,
+                    const int *drift, const int *rule, const int *quad, const double *par,
+                    const int *nq, double *out) {
+  na_data D;
+  int d = (bnd && *drift) ? 7 : 6;
+  for (int i = 0; i < *nq; i++) out[i] = NAN;
+  if (!na_setup(x, y, *n, *J, *lambda, *w, *p, bnd, bnd ? *drift : 0, *rule, *quad, &D)) return;
+  for (int i = 0; i < *nq; i++) out[i] = na_obj(par + (size_t)i * d, &D.c);
+  na_free(&D);
+}
+/* the published fit (log h, no drift), from *ns starts */
 void arck4_fit_nalr(const double *x, const double *y, const int *n, const int *J,
-                    const double *lambda, const int *w, const double *p,
-                    const double *start, double *out) {
+                    const double *lambda, const int *w, const double *p, const int *rule,
+                    const int *quad, const double *start, const int *ns, const int *polish, double *out) {
   int nodrift = 0;
-  arck4_fit_nalr_box(x, y, n, J, lambda, w, p, NULL, &nodrift, start, out);
+  arck4_fit_nalr_ms(x, y, n, J, lambda, w, p, NULL, &nodrift, rule, quad, start, ns, polish, out);
 }
 
 /* ---------- exact mean of the tropical band arc length under Gaussian error ------------------- */
@@ -560,12 +954,13 @@ void arck4_band_trop_mean(const double *x, const int *n, const double *theta, co
     double m0 = theta[0] + theta[1] * k4_F(x[i],   theta[2], theta[3], theta[4], theta[5]);
     double m1 = theta[0] + theta[1] * k4_F(x[i+1], theta[2], theta[3], theta[4], theta[5]);
     double e  = k4_emax(d, m1 - m0, s);
-    /* the segment is attributed to the band holding its right endpoint, as the empirical
-     * band arc length does */
-    double xr = x[i+1];
-    int j = JJ - 1;
-    for (int q = 0; q < JJ; q++) if (xr <= breaks[q+1]) { j = q; break; }
-    if (j < 0) j = 0;
+    /* the segment is attributed to the band holding its midpoint, half-open, and a segment outside the
+     * breaks to none: the rule of the empirical band arc length (arck4_band_sample). Up to 0.4.0 the
+     * right endpoint was used and segments outside the breaks went to the first or last band. */
+    double xm = 0.5 * (x[i] + x[i+1]);
+    int j = -1;
+    for (int q = 0; q < JJ; q++) if (xm >= breaks[q] && xm < breaks[q+1]) { j = q; break; }
+    if (j < 0) continue;
     out[j] += e;
   }
 }

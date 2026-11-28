@@ -14,7 +14,18 @@ k4_fit_aleq(y, bands, start = c(0, 0, log(0.3)))
 
 k4_fit_nls(x, y, start, drift = FALSE)
 
-k4_fit_nalr(x, y, start, J = 12L, lambda = 1, w = 9L, p = 2)
+k4_fit_nalr(
+  x,
+  y,
+  start,
+  J = 12L,
+  lambda = 1,
+  w = 9L,
+  p = 2,
+  endrule = c("tukey", "median", "keep", "truncated"),
+  polish = FALSE,
+  quad = c("quantile", "gl")
+)
 }
 \arguments{
 \item{t3, t4}{target sample L-moment ratios}
@@ -41,6 +52,17 @@ equivalence theory is unaffected and only the fit improves.}
 \item{w}{running-median window}
 
 \item{p}{the norm used for the arc-length element; 2 is the Euclidean default, Inf the tropical}
+
+\item{endrule}{end rule of the running median that presmooths the trace (see \code{\link{k4_runmed}});
+\code{"truncated"} reproduces version 0.4.0.}
+
+\item{polish}{\code{FALSE}: from each start, Nelder--Mead and Nelder--Mead again from where it stopped,
+the better kept (the search of 0.4.0). \code{TRUE}: restarted further until a restart lowers the
+objective by less than a relative \eqn{10^{-10}} (at most five restarts).}
+
+\item{quad}{integration of the model band lengths, \code{"quantile"} or the \code{"gl"} rule of 0.4.0;
+see \code{\link{k4_band_model}}. With \code{"gl"} the objective jumps where an end of the support
+crosses a quadrature node, and a local search stops at the jumps.}
 }
 \value{
 A list of fitted parameters, whose components depend on which fitting routine
@@ -49,6 +71,20 @@ A list of fitted parameters, whose components depend on which fitting routine
 \description{
 Deterministic kappa fits: L-moment shape inversion, quantile-domain arc-length shape fit,
 curve-domain NLS and NALR (banded arc lengths of the running-median presmoothed polyline)
+}
+\details{
+Fixed shape limits: \code{k4_fit_lmom} searches \eqn{|k| \le 0.9}, \eqn{0.01 < h \le 3};
+  \code{k4_fit_aleq} \eqn{|k| \le 0.9}, \eqn{h \le 3}; \code{k4_fit_nls} (with or without drift) and
+  \code{k4_fit_nalr} \eqn{|k| \le 0.9}, \eqn{0.02 \le h \le 3} (log h is the coordinate), so neither
+  negative \eqn{h} nor the GEV submodel can be reached by them; a fit stopped at one of these faces is
+  returned as it is. For a box of your choice use \code{\link{k4_fit_varpro}} or \code{\link{k4_fit}}.
+
+\code{k4_fit_nalr} is a local search. \code{start} may be a matrix with one transformed start
+  per row; each is searched and the lowest objective is kept (the earlier row on a tie). The paper's
+  Algorithm 1 starts from a neutral configuration and from the least-squares fit; pass both rows.
+  The baseline anchor is the median of the smoothed readings in the first three per cent of the points
+  (at least three), placed at the last of them (up to 0.4.0 at most 129 points were used, which differs
+  on series longer than 4300 points).
 }
 \examples{
 ## invert the L-moment ratios of a member

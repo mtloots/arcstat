@@ -11,7 +11,8 @@ k4_lmom_window(
   bounds = c(-0.98, 0.95, -8, 4),
   window = 21L,
   ngrid = 3000L,
-  nmodel = 4000L
+  nmodel = 4000L,
+  endrule = c("tukey", "median", "keep", "truncated")
 )
 }
 \arguments{
@@ -22,9 +23,13 @@ linear part.}
 
 \item{bounds}{the box \code{(k_lo, k_hi, h_lo, h_hi)} the shape must lie in.}
 
-\item{window}{running-median window (odd; the ends as in \code{\link[stats]{runmed}}).}
+\item{window}{running-median window (odd).}
 
 \item{ngrid, nmodel}{number of equally spaced levels for the data and for the model.}
+
+\item{endrule}{end rule of that running median (see \code{\link{k4_runmed}}); the default is Tukey's,
+that of \code{stats::runmed}. (Up to 0.4.0 this routine had its own running median with that rule,
+whose end point differed from \code{stats::runmed} by rounding, at most a few units in the last place.)}
 }
 \value{
 a matrix with one row per run and columns \code{k, h, obj, t3, t4, lo, hi, nsol,

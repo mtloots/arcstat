@@ -30,8 +30,11 @@ vpb <- c(-0.98, 0.95, 0.02, 4)
 vals <- c(
   k4_q(u, 0, 1, 0.2, 0.4), k4_cdf(xg, 8, 2.5, 0.2, 0.4), k4_pdf(xg, 8, 2.5, 0.2, 0.4),
   k4_tau34(0.2, 0.4), k4_tau34(-0.15, 0.8),
-  k4_runmed(y[1:40], 9L),
-  k4_band_model(th, br), k4_band_sample(x, y, br),
+  k4_runmed(y[1:40], 9L), k4_runmed(y, 21L, "truncated"), k4_runmed(y, 21L, "keep"), k4_runmed(y[1:13], 4L),
+  k4_runmed(y[1:5], 9L),
+  k4_band_model(th, br), k4_band_sample(x, y, br), k4_band_model(th, br, quad = "gl"),
+  k4_band_model(c(1, 300, 8, 1.7, 0.3, 0.95), br), k4_band_model(c(1, 300, 8, 1.7, 0, 1.3), br, p = 1),
+  k4_band_model(c(1, 300, 8, 1.7, -0.6, -2), br, p = Inf),
   k4_readings(th),
   k4_band_trop_mean(x, th, 3.0, br), k4_band_trop_mean(x, th, 0.0, br),
   local({ f <- k4_fit_varpro(x, y, vps, 400L, vpb)      # emitted in the C order, so the two
@@ -46,6 +49,8 @@ vals <- c(
   k4_fit_aleq(y, rbind(c(.05,.20),c(.20,.40),c(.40,.60),c(.60,.80),c(.80,.90))),
   k4_fit_nls(x, y, st)$theta, k4_fit_nls(x, y, st)$obj,
   k4_fit_nalr(x, y, st)$theta, k4_fit_nalr(x, y, st)$obj,
+  unlist(k4_fit_nalr(x, y, st, endrule = "truncated", quad = "gl")),
+  unlist(k4_fit_nalr(x, y, rbind(st, c(0, log(300), 9, log(1.5), -0.3, log(0.9))), polish = TRUE)),
   eq_readings(-0.60, -0.3778), eq_readings(-0.70, -0.55, theta=c(0.2)),
   eq_readings_vsl(0.25, 0.5966), eq_readings_vsl(0.35, 0.3459))
 cat(sprintf("%.17g\n", vals), sep="")
@@ -68,8 +73,11 @@ bands = [.05,.20,.20,.40,.40,.60,.60,.80,.80,.90]
 vals = []
 vals += c.k4_q(u,0,1,0.2,0.4) + c.k4_cdf(xg,8,2.5,0.2,0.4) + c.k4_pdf(xg,8,2.5,0.2,0.4)
 vals += c.k4_tau34(0.2,0.4) + c.k4_tau34(-0.15,0.8)
-vals += c.k4_runmed(y[:40], 9)
-vals += c.k4_band_model(th, br) + c.k4_band_sample(x, y, br)
+vals += c.k4_runmed(y[:40], 9) + c.k4_runmed(y, 21, "truncated") + c.k4_runmed(y, 21, "keep")
+vals += c.k4_runmed(y[:13], 4) + c.k4_runmed(y[:5], 9)
+vals += c.k4_band_model(th, br) + c.k4_band_sample(x, y, br) + c.k4_band_model(th, br, quad="gl")
+vals += c.k4_band_model([1, 300, 8, 1.7, 0.3, 0.95], br) + c.k4_band_model([1, 300, 8, 1.7, 0, 1.3], br, p=1.0)
+vals += c.k4_band_model([1, 300, 8, 1.7, -0.6, -2], br, p=float("inf"))
 vals += c.k4_readings(th)
 vals += c.k4_band_trop_mean(x, th, 3.0, br) + c.k4_band_trop_mean(x, th, 0.0, br)
 vps = [(mu, math.log(sg), k, math.log(h)) for h in [0.2,0.6] for k in [-0.3,0.0,0.3]
@@ -82,9 +90,13 @@ vals += c.k4_fit_lmom(0.13737, 0.102328)
 vals += c.k4_fit_aleq(sorted(y), bands, 5, [0,0,math.log(0.3)])
 r = c.k4_fit_nls(x, y, st); vals += r[:6] + [r[6]]
 r = c.k4_fit_nalr(x, y, st); vals += r[:6] + [r[6]]
+vals += c.k4_fit_nalr(x, y, st, endrule="truncated", quad="gl")
+vals += c.k4_fit_nalr(x, y, [st, [0, math.log(300), 9, math.log(1.5), -0.3, math.log(0.9)]], polish=True)
 vals += c.eq_readings(-0.60, -0.3778) + c.eq_readings(-0.70, -0.55, theta=[0.2])
 vals += c.eq_readings_vsl(0.25, 0.5966) + c.eq_readings_vsl(0.35, 0.3459)
-for v in vals: print("%.17g" % v)
+def fmt(v):   # R prints NaN, Inf and -Inf; so must this side
+    return "NaN" if v != v else ("Inf" if v == float("inf") else ("-Inf" if v == float("-inf") else "%.17g" % v))
+for v in vals: print(fmt(v))
 PY
 
 if diff -q "$OUT/r.txt" "$OUT/py.txt" >/dev/null; then

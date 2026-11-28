@@ -16,7 +16,11 @@ n  <- 200
 x  <- 20*(0:(n-1))/(n-1)
 y  <- th[1] + th[2]*k4_cdf(x, th[3], th[4], th[5], th[6]) + 2*sin(9871*(1:n))
 mv <- k4_mv_boot(x, y, cut = 0.4, B = 6, seed = 4207)
-vals <- c(unname(mv$a_pt), as.vector(t(mv$A)))
+m2 <- k4_mv_boot(x, y, cut = 0.4, B = 4, seed = 4207, bounds = c(-0.98, 0.95, -60, 4), maxit = 300L, drift = TRUE)
+m3 <- k4_mv_boot(x, y, cut = 0.4, B = 4, seed = 4207, bounds = c(-0.98, 0.95, -60, 4), maxit = 300L, drift = TRUE,
+                 endrule = "truncated", arcstarts = "single", arcquad = "gl")
+vals <- c(unname(mv$a_pt), as.vector(t(mv$A)), unname(mv$arc_fit), unname(m2$a_pt), as.vector(t(m2$A)),
+          unname(m2$arc_fit), unname(m3$a_pt), as.vector(t(m3$A)), unname(m3$arc_fit))
 cat(sprintf("%.17g", vals), sep="\n")
 ' > "$OUT/r.txt"
 PYTHONPATH="$PKG/arcstat-py/src" python3 - <<PY > "$OUT/py.txt"
@@ -27,8 +31,12 @@ n = 200
 x = [20*i/(n-1) for i in range(n)]
 F = k4_cdf(x, th[2], th[3], th[4], th[5])
 y = [th[0] + th[1]*F[i] + 2*math.sin(9871*(i+1)) for i in range(n)]
-a_pt, A = k4_mv_boot(x, y, cut=0.4, B=6, seed=4207)
-vals = list(a_pt) + [v for row in A for v in row]
+a_pt, A, af = k4_mv_boot(x, y, cut=0.4, B=6, seed=4207, full=True)
+vals = list(a_pt) + [v for row in A for v in row] + af
+box = (-0.98, 0.95, -60.0, 4.0)
+for kw in ({}, {"endrule": "truncated", "arcstarts": "single", "arcquad": "gl"}):
+    a2, A2, f2 = k4_mv_boot(x, y, cut=0.4, B=4, seed=4207, bounds=box, maxit=300, drift=True, full=True, **kw)
+    vals += list(a2) + [v for row in A2 for v in row] + f2
 print("\n".join("%.17g" % v for v in vals))
 PY
 if cmp -s "$OUT/r.txt" "$OUT/py.txt"; then

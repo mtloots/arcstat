@@ -249,7 +249,7 @@ void arceqfit_bc(const double *x, const double *y, const int *n,
   free(work); free(zbuf);
 }
 
-/* entry: iid residual bootstrap of the CONSTRAINED companion fit, warm-started, OpenMP over
+/* entry: moving-block residual bootstrap of the CONSTRAINED companion fit, warm-started, OpenMP over
  * replicates; out_a receives the B tangent readings. */
 void arceqfit_bc_boot(const double *x, const double *y, const int *n, const double *th,
                       const int *B, const int *seed, const int *maxit,

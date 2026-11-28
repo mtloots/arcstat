@@ -58,12 +58,11 @@
  * positive h only, so a curve whose fit has h < 0 was searched from the wrong side). Starts outside
  * the box of this run are dropped, those at its lower bound on h included. With hz the grid is that
  * of the h = 0 submodel, where the h of a start is not used. ---- */
-int arck4_starts(const double *x, const double *y, int n, const double *bnd, int hz,
+int arck4_starts(const double *x, const double *y, int n, const double *bnd, int hz, int rule,
                  double *st /* <= 300*4 */) {
   double *ys = (double *)malloc((size_t)n * sizeof(double));
   if (!ys) return 0;
-  int w = 21;
-  arck4_runmed(y, &n, &w, ys);
+  arc_runmed(y, n, 21, rule, ys);
   double lo = ys[0], hi = ys[0];
   for (int i = 1; i < n; i++) { if (ys[i] < lo) lo = ys[i]; if (ys[i] > hi) hi = ys[i]; }
   int kc = (int)(0.05 * n + 0.5); if (kc < 3) kc = 3;
@@ -224,17 +223,42 @@ static double mv_read_th(const double *fit7) {
 
 /* the starts of every pipeline. As a point fit: the grid, shared. As a replicate: one start, the
  * pipeline's own point fit, because a resampled curve differs from the original only by noise. */
-typedef struct { double f[MV_M][4], g[MV_M][4], arc[7]; int okf[MV_M], okg[MV_M], oka; } mv_warm;
+typedef struct { double f[MV_M][4], g[MV_M][4], arc[7], arcfit[8]; int okf[MV_M], okg[MV_M], oka; } mv_warm;
 
-/* all eight pipelines on one curve; w is read when warm is set and written otherwise */
+/* ---- pipeline 4, the banded arc-length fit, and its starts ----
+ * Its objective has several local minima on real runs, and the fit found by one local search depends
+ * on the start (on Peanut-1 of the induction archive by 0.4 h in the reading). With ms set it is fitted
+ * by arck4_fit_nalr_auto from base curves: at the point fit the window-9 fit (the one start of 0.4.0),
+ * the least-squares fit of pipeline 1 (the selected one, the least-squares start of the paper's
+ * Algorithm 1), the window-21 fit and the GEV fit; in a replicate the pipeline's own point fit and the
+ * same four fits of the replicate. Each base, and at the point fit the MV_ARC_NK best starts of each
+ * amplitude stratum of the shape grid laid on the bases (MV_ARC_NK_REP in a replicate), are fitted by
+ * polished Nelder-Mead and the lowest objective is kept. The order is fixed and a tie keeps the earlier
+ * start, so the result is the same at any thread count. With ms = 0 the fit is that of 0.4.0: one start
+ * (the window-9 fit, or in a replicate the point fit), Nelder-Mead twice. */
+#ifndef MV_ARC_NK
+#define MV_ARC_NK 8          /* grid starts per amplitude stratum of the arc pipeline at the point fit */
+#endif
+#ifndef MV_ARC_NK_REP
+#define MV_ARC_NK_REP 0      /* and in a replicate: the five bases only */
+#endif
+/* varpro layout (g0, m, g1, mu, sigma, k, h, rss) to (g0, g1, mu, sg, k, h, m) */
+static void mv_vp7(const double *o, double *t) {
+  t[0] = o[0]; t[1] = o[2]; t[2] = o[3]; t[3] = o[4]; t[4] = o[5]; t[5] = o[6]; t[6] = o[1];
+}
+
+/* all eight pipelines on one curve; w is read when warm is set and written otherwise. rule: end rule of
+ * the running medians of pipelines 2 to 4; ms: the arc pipeline from several starts (above). */
 static void mv_fit8(const double *x, const double *y, int n, double cutx, const double *sf, int nf,
-                    const double *sg, int ng, int maxit, const double *bounds, int drift, int warm, mv_warm *w,
-                    double *out8) {
+                    const double *sg, int ng, int maxit, const double *bounds, int drift, int rule, int ms,
+                    int quad, int warm, mv_warm *w, double *out8) {
   for (int m = 0; m < MV_M; m++) out8[m] = NAN;
   double *yb = (double *)malloc((size_t)n * sizeof(double));
   double *xb = (double *)malloc((size_t)n * sizeof(double));
   if (!yb || !xb) { free(yb); free(xb); return; }
   double of[8], og[8], th[8];
+  double ls7[7] = {NAN, NAN, NAN, NAN, NAN, NAN, NAN}, gev7[7] = {NAN, NAN, NAN, NAN, NAN, NAN, NAN};
+  double med7[2][7] = {{NAN, NAN, NAN, NAN, NAN, NAN, NAN}, {NAN, NAN, NAN, NAN, NAN, NAN, NAN}};
 
   static const int sel[4] = {0, 5, 6, 7};
   for (int q = 0; q < 4; q++) {
@@ -245,18 +269,25 @@ static void mv_fit8(const double *x, const double *y, int n, double cutx, const 
     if (m > 0 && nn <= 30) continue;
     out8[m] = mv_fit_sel(xb, yb, nn, warm ? w->f[m] : sf, warm ? w->okf[m] : nf,
                          warm ? w->g[m] : sg, warm ? w->okg[m] : ng, maxit, bounds, of, og);
+    if (m == 0) {                         /* the selected least-squares fit, a start of the arc pipeline */
+      int fo = isfinite(of[7]) && of[7] < 1e11, go = isfinite(og[7]) && og[7] < 1e11;
+      if (go && (!fo || n * log(og[7] / of[7]) - 2.0 < 0)) mv_vp7(og, ls7);
+      else if (fo) mv_vp7(of, ls7);
+    }
     if (!warm) {
       w->okf[m] = isfinite(of[7]) && of[7] < 1e11; w->okg[m] = isfinite(og[7]) && og[7] < 1e11;
       if (w->okf[m]) mv_st(of, w->f[m]);
       if (w->okg[m]) mv_st(og, w->g[m]);
     }
   }
-  if (mv_vp(x, y, n, warm ? w->g[4] : sg, warm ? w->okg[4] : ng, maxit, bounds, 0.0, og)) out8[4] = mv_read_a(og);
+  if (mv_vp(x, y, n, warm ? w->g[4] : sg, warm ? w->okg[4] : ng, maxit, bounds, 0.0, og)) {
+    out8[4] = mv_read_a(og); mv_vp7(og, gev7);
+  }
   if (!warm) { w->okg[4] = isfinite(og[7]) && og[7] < 1e11; if (w->okg[4]) mv_st(og, w->g[4]); }
 
   for (int m = 1; m <= 2; m++) {
     int win = (m == 1) ? 9 : 21;
-    arck4_runmed(y, &n, &win, yb);
+    arc_runmed(y, n, win, rule, yb);
     int ok;
     double slope = 0.0;
     if (drift) {
@@ -266,23 +297,54 @@ static void mv_fit8(const double *x, const double *y, int n, double cutx, const 
         th[6] = of[7];
       }
     } else ok = mv_fit_nls(x, yb, n, warm ? w->f[m] : sf, warm ? w->okf[m] : nf, maxit, bounds, th);
-    if (ok) out8[m] = mv_read_th(th);
+    if (ok) {
+      out8[m] = mv_read_th(th);
+      for (int i = 0; i < 6; i++) med7[m - 1][i] = th[i];
+      med7[m - 1][6] = slope;
+    }
     if (!warm) {
       w->okf[m] = ok;
       if (ok) mv_st_th(th, w->f[m]);
-      if (ok && m == 1) {                /* the banded fit starts from the window-9 fit */
+      if (ok && m == 1) {                /* the 0.4.0 start of the banded fit: the window-9 fit */
         w->arc[0] = th[0]; w->arc[1] = log(th[1]); w->arc[2] = th[2]; w->arc[3] = log(th[3]);
         w->arc[4] = th[4]; w->arc[5] = th[5]; w->arc[6] = slope;
       }
       if (m == 1) w->oka = ok;
     }
   }
-  if (w->oka) {
-    int J = 12, w9 = 9; double lambda = 1.0, p = 2.0;
-    arck4_fit_nalr_box(x, y, &n, &J, &lambda, &w9, &p, bounds, &drift, w->arc, th);
+  int J = 12, w9 = 9, one = 1, polish = ms ? 1 : 0; double lambda = 1.0, p = 2.0;
+  if (!ms) {
+    if (w->oka) {
+      arck4_fit_nalr_ms(x, y, &n, &J, &lambda, &w9, &p, bounds, &drift, &rule, &quad, w->arc, &one, &polish, th);
+      if (th[6] < 1e11) {
+        out8[3] = mv_read_th(th);
+        if (!warm) {
+          memcpy(w->arcfit, th, sizeof w->arcfit);
+          w->arc[0] = th[0]; w->arc[1] = log(th[1]); w->arc[2] = th[2]; w->arc[3] = log(th[3]);
+          w->arc[4] = th[4]; w->arc[5] = th[5]; w->arc[6] = th[7];
+        }
+      }
+    }
+  } else if (!warm || w->oka) {             /* a replicate is fitted only if its point fit was */
+    /* bases (g0, g1, mu, sg, k, h, m): in a replicate the pipeline's own point fit first, then the
+     * window-9, least-squares, window-21 and GEV fits of the curve at hand */
+    double S[5 * 7];
+    int nb = 0, nk = warm ? MV_ARC_NK_REP : MV_ARC_NK;
+    if (warm && w->oka) {
+      double t[7] = {w->arc[0], exp(w->arc[1]), w->arc[2], exp(w->arc[3]), w->arc[4], w->arc[5], w->arc[6]};
+      memcpy(S + 7 * nb++, t, sizeof t);
+    }
+    memcpy(S + 7 * nb++, med7[0], sizeof med7[0]);
+    memcpy(S + 7 * nb++, ls7, sizeof ls7);
+    memcpy(S + 7 * nb++, med7[1], sizeof med7[1]);
+    memcpy(S + 7 * nb++, gev7, sizeof gev7);
+    if (!warm) w->oka = 0;
+    arck4_fit_nalr_auto(x, y, &n, &J, &lambda, &w9, &p, bounds, &drift, &rule, &quad, S, &nb, &nk, th);
     if (th[6] < 1e11) {
       out8[3] = mv_read_th(th);
       if (!warm) {
+        w->oka = 1;
+        memcpy(w->arcfit, th, sizeof w->arcfit);
         w->arc[0] = th[0]; w->arc[1] = log(th[1]); w->arc[2] = th[2]; w->arc[3] = log(th[3]);
         w->arc[4] = th[4]; w->arc[5] = th[5]; w->arc[6] = th[7];
       }
@@ -293,22 +355,29 @@ static void mv_fit8(const double *x, const double *y, int n, double cutx, const 
 
 /* entry point. a_pt gets the eight point estimates (full start grid, in the box the caller passes,
  * which should be that of the run's own point fit); drift: pipelines 2 to 4 carry the linear drift the
- * others carry; A gets B x 8 replicate readings row-major
- * (block-resampled residuals, each pipeline refitted from its own point fit). */
+ * others carry; rule: end rule of every running median (arc_runmed), the start grid included; arcms:
+ * the arc pipeline from several starts; arcquad: band arc lengths of the arc pipeline by the quantile-domain
+ * rule (1) or the Gauss-Legendre rule of 0.4.0 (0); A gets B x 8 replicate readings row-major (block-resampled
+ * residuals, each pipeline refitted from its own point fit); arcfit gets the point fit of the arc
+ * pipeline (g0, g1, mu, sg, k, h, objective, m). */
 void arck4_mv_boot(const double *x, const double *y, const int *n, const double *cutx,
                    const int *B, const int *seed, const double *bounds, const int *maxit,
-                   const int *drift, double *a_pt, double *A) {
-  int N = *n, NB = *B, MI = *maxit, DR = *drift;
+                   const int *drift, const int *rule, const int *arcms, const int *arcquad,
+                   double *a_pt, double *A, double *arcfit) {
+  int N = *n, NB = *B, MI = *maxit, DR = *drift, RU = *rule, MS = *arcms, QU = *arcquad;
   for (int m = 0; m < MV_M; m++) a_pt[m] = NAN;
+  for (int i = 0; i < 8; i++) arcfit[i] = NAN;
   for (long i = 0; i < (long)(NB > 0 ? NB : 0) * MV_M; i++) A[i] = NAN;
 
   double *sf = (double *)malloc(300 * 4 * sizeof(double));
   double *sg = (double *)malloc(300 * 4 * sizeof(double));
   if (!sf || !sg) { free(sf); free(sg); return; }
-  int nf = arck4_starts(x, y, N, bounds, 0, sf), ng = arck4_starts(x, y, N, bounds, 1, sg);
+  int nf = arck4_starts(x, y, N, bounds, 0, RU, sf), ng = arck4_starts(x, y, N, bounds, 1, RU, sg);
   mv_warm w;
   memset(&w, 0, sizeof w);
-  mv_fit8(x, y, N, *cutx, sf, nf, sg, ng, MI, bounds, DR, 0, &w, a_pt);
+  for (int i = 0; i < 8; i++) w.arcfit[i] = NAN;
+  mv_fit8(x, y, N, *cutx, sf, nf, sg, ng, MI, bounds, DR, RU, MS, QU, 0, &w, a_pt);
+  memcpy(arcfit, w.arcfit, 8 * sizeof(double));
   if (NB <= 0 || !w.okf[0]) { free(sf); free(sg); return; }
 
   /* residuals of the base fit, the paper's primary selection on the whole curve */
@@ -340,7 +409,7 @@ void arck4_mv_boot(const double *x, const double *y, const int *n, const double 
     unsigned long long s = arcef_seed(*seed, b);       /* scrambled: no two streams overlap */
     arcef_blockdraw(m0, r, N, bl, &s, y2);
     mv_warm ww = w;
-    mv_fit8(x, y2, N, *cutx, NULL, 0, NULL, 0, MI, bounds, DR, 1, &ww, A + (size_t)b * MV_M);
+    mv_fit8(x, y2, N, *cutx, NULL, 0, NULL, 0, MI, bounds, DR, RU, MS, QU, 1, &ww, A + (size_t)b * MV_M);
     free(y2);
   }
   free(m0); free(r);

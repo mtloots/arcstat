@@ -4,18 +4,21 @@
 \alias{k4_mv_share}
 \title{Variance components of a multiverse of pipelines}
 \usage{
-k4_mv_share(A, frac = 0.6)
+k4_mv_share(A, frac = 0.6, warn = TRUE)
 }
 \arguments{
 \item{A}{a matrix of readings, replicates by pipelines.}
 
-\item{frac}{pipelines with a smaller share of finite readings are left out; then only replicates
-finite in all the others are used.}
+\item{frac}{the least share of finite readings a pipeline needs to be kept, in \eqn{[0, 1]}.}
+
+\item{warn}{warn when a pipeline is left out.}
 }
 \value{
 a named vector: \code{M} and \code{B} used, \code{v}, \code{w}, \code{delta2},
-  \code{share_delta} (\eqn{\delta^2/(\delta^2+v)}), \code{tau2} and \code{share_tau}; \code{NaN} with
-  fewer than three pipelines or replicates.
+  \code{share_delta} (\eqn{\delta^2/(\delta^2+v)}), \code{tau2}, \code{share_tau} and \code{dropped},
+  the number of pipelines left out; \code{NaN} (except \code{dropped}) with fewer than three pipelines
+  or replicates. Attribute \code{kept}: a logical vector, one per column of \code{A}, named by its
+  column names when it has them.
 }
 \description{
 From the replicate readings of \code{\link{k4_mv_boot}}. All pipelines are refitted on the same
@@ -29,6 +32,14 @@ affects the pipelines differently: \eqn{E\delta^2 = \tau^2 + w}. Use \code{delta
 spread on the curve at hand and \code{tau2} for a method component that would remain with the
 sampling error taken out. The step from \eqn{\delta^2} to \eqn{\tau^2} takes the bootstrap
 covariance as that of the estimates.
+}
+\details{
+Two rules decide which readings enter, and both change the result. First, a pipeline with fewer than
+\code{frac} times \code{nrow(A)} finite readings is left out altogether (by default, one with under 60
+per cent). Second, of the pipelines kept, only the replicates finite in every one are used (complete
+cases). How many pipelines were left out, and which, is returned, and a warning names them unless
+\code{warn = FALSE}. \code{frac = 0} keeps every pipeline (and then uses only the replicates finite in
+all of them).
 }
 \examples{
 set.seed(1); e <- rnorm(200)

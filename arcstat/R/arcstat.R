@@ -496,8 +496,8 @@ al_band_sample <- function(x, a = 0.05, b = 0.95) {
 #' \code{\link{al_scale}} matches, and matching to it is what makes that estimator consistent.
 #' @param sigma scale at which to evaluate the model band length.
 #' @param a,b the probability band.
-#' @param nodes number of Simpson nodes across the band; the exponential expectation uses a
-#'   64-point Gauss-Laguerre rule, which is exact to machine precision for this integrand.
+#' @param nodes number of Simpson nodes across the band; the exponential expectation uses an
+#'   80-node Gauss--Legendre rule on a mapped half-line, its weights normalised to sum to one.
 #' @return the spacing-corrected model band arc length at \code{sigma}.
 #' @examples
 #' al_band_model_star(1, 0.1, 0.9)
@@ -903,19 +903,60 @@ k4_pdf <- function(x, mu=0, sg=1, k, h)
 k4_tau34 <- function(k, h, nodes=200L)
   .C("arck4_tau34", as.double(k), as.double(h), as.integer(nodes), out=double(4))$out
 
-#' Running median with shrinking symmetric windows at the edges
-#' @param y numeric vector
-#' @param w odd window width
+#' Running median, with the end rule of stats::runmed
+#'
+#' The one running median of the package: every routine that presmooths a trace (\code{k4_fit_nalr},
+#' the \code{med9-LS}, \code{med21-LS} and \code{arc} pipelines of \code{\link{k4_mv_boot}},
+#' \code{\link{k4_lmom_window}}) and the start heuristics of the batched fits call the same C routine.
+#'
+#' The window is \eqn{w = 2h + 1}. An even \code{w} is taken as \code{w + 1}, and a window longer than
+#' the series as the largest odd number not above \code{length(y)}, both as \code{\link[stats]{runmed}}
+#' does (without its warning). Point \eqn{i} with \eqn{h < i \le n - h} gets the median of
+#' \eqn{y_{i-h}, \dots, y_{i+h}}. The first and last \eqn{h} points depend on \code{endrule}:
+#' \describe{
+#'   \item{\code{"tukey"} (default; \code{"median"} is a synonym)}{Tukey's end rule, that of
+#'     \code{stats::runmed(y, w, endrule = "median")} (\code{\link[stats]{smoothEnds}}), to the last bit:
+#'     the \eqn{j}-th point from either end, \eqn{2 \le j \le h}, is the median of the \eqn{2j - 1} points
+#'     that reach that end, and the end point is the median of \eqn{y_1}, \eqn{s_2} and
+#'     \eqn{s_2 - 2(s_3 - s_2)}. A monotone series is returned unchanged.}
+#'   \item{\code{"keep"}}{the first and last \eqn{h} points are returned unchanged, as
+#'     \code{endrule = "keep"}.}
+#'   \item{\code{"truncated"}}{the rule of arcstat 0.4.0 and earlier, kept to reproduce old results: the
+#'     window is cut to the points available, so it is not symmetric at the ends, and the median of what
+#'     remains is taken (the mean of the two middle values when their number is even). It pulls a
+#'     monotone end towards the interior. As in 0.4.0, the window is not shortened when it exceeds
+#'     the series.}
+#' }
+#' Up to version 0.4.0 the title of this page said "shrinking symmetric windows", which the code never
+#' did: it applied the truncated rule. That was also the only rule; \code{k4_lmom_window} had a second
+#' running median with Tukey's rule.
+#' @param y numeric vector, finite (\code{NA}, \code{NaN} and infinite values are refused, as
+#'   \code{stats::runmed(na.action = "fail")} refuses \code{NA}).
+#' @param w window width, at least one.
+#' @param endrule \code{"tukey"} (or \code{"median"}), \code{"keep"} or \code{"truncated"}.
 #' @return A numeric vector the same length as \code{y}.
 #' @examples
-#' ## the window shrinks symmetrically at the ends rather than padding, so the smoothed
-#' ## series keeps the length of the original
-#' y <- c(1, 8, 2, 9, 3, 10, 4)
-#' length(k4_runmed(y, 3L)) == length(y)
+#' y <- c(1, 8, 2, 9, 3, 10, 4, 12, 13, 15)
+#' k4_runmed(y, 5L)
+#' all.equal(k4_runmed(y, 5L), as.numeric(stats::runmed(y, 5L, endrule = "median")))
+#' ## a monotone series: unchanged under Tukey's rule, pulled in at the ends under the old rule
+#' k4_runmed(as.double(1:10), 5L)
+#' k4_runmed(as.double(1:10), 5L, endrule = "truncated")
 #' @export
-k4_runmed <- function(y, w=9L)
-  .C("arck4_runmed", as.double(y), as.integer(length(y)), as.integer(w),
-     out=double(length(y)))$out
+k4_runmed <- function(y, w = 9L, endrule = c("tukey", "median", "keep", "truncated")) {
+  y <- as.double(y)
+  if (!all(is.finite(y))) stop("k4_runmed: y must be finite")
+  stopifnot(length(w) == 1L, is.finite(w), w >= 1)
+  .C("arck4_runmed", y, as.integer(length(y)), as.integer(w), .endrule_code(endrule),
+     out = double(length(y)))$out
+}
+
+## the end-rule codes of the C running median (arc_runmed in arck4.c)
+#' @noRd
+.endrule_code <- function(endrule = c("tukey", "median", "keep", "truncated")) {
+  e <- match.arg(endrule, c("tukey", "median", "keep", "truncated"))
+  c(tukey = 0L, median = 0L, keep = 1L, truncated = 2L)[[e]]
+}
 
 ## R's .C refuses a non-finite argument, so p = Inf (the tropical norm) is carried to C as -1.
 #' @noRd
@@ -929,8 +970,18 @@ k4_runmed <- function(y, w=9L)
 #' a factor of \eqn{\sqrt{2}}.
 #' @param theta c(g0, g1, mu, sg, k, h)
 #' @param breaks band break points (length J+1)
-#' @param nodes number of Gauss-Legendre nodes per band
+#' @param nodes number of Gauss-Legendre nodes per band (\code{quad = "gl"} only)
 #' @param p the norm used for the arc-length element; 2 is the Euclidean default, Inf the tropical.
+#' @param quad how the model band lengths are integrated. \code{"quantile"} (default from 0.4.1): in the
+#'   level \eqn{u = F(x)}, on the logarithmic scale of \eqn{u} below the median and of \eqn{1 - u} above
+#'   it, by the double-exponential rule; outside the support the curve is a straight line, whose length
+#'   is exact. Accurate to about \eqn{10^{-13}} relative for \code{p = 1} and \code{2}, also at the ends
+#'   of the support, where the density has a power singularity (\eqn{h > 0}: \eqn{(x - x_L)^{(1-h)/h}},
+#'   a near-jump for \eqn{h} near one and infinite for \eqn{h > 1}; \eqn{k > 0}:
+#'   \eqn{(x_U - x)^{1/k - 1}}). For \code{p = Inf} the element has a kink where the slope crosses one and
+#'   the error is of the order of \eqn{10^{-5}}. \code{"gl"}: \code{nodes} Gauss--Legendre points per
+#'   band, the rule of 0.4.0, which is in error by up to several per cent in a band holding an end of
+#'   the support, and whose error jumps whenever the end crosses a node.
 #' @return A numeric vector of band arc lengths, one per band.
 #' @examples
 #' th <- c(0, 300, 8, 2, -0.3, 0.2)
@@ -939,10 +990,14 @@ k4_runmed <- function(y, w=9L)
 #' x <- seq(0, 20, length.out = 200)
 #' k4_band_sample(x, th[1] + th[2] * k4_cdf(x, 8, 2, -0.3, 0.2), br)
 #' @export
-k4_band_model <- function(theta, breaks, nodes=60L, p=2)
+k4_band_model <- function(theta, breaks, nodes=60L, p=2, quad = c("quantile", "gl"))
   .C("arck4_band_model", as.double(theta), as.double(breaks),
-     as.integer(length(breaks)-1L), as.integer(nodes), .p_code(p),
+     as.integer(length(breaks)-1L), as.integer(nodes), .p_code(p), .quad_code(quad),
      out=double(length(breaks)-1L))$out
+
+## the band-integration codes of the C back end (band_model_any in arck4.c)
+#' @noRd
+.quad_code <- function(quad = c("quantile", "gl")) c(gl = 0L, quantile = 1L)[[match.arg(quad, c("quantile", "gl"))]]
 
 #' @rdname k4_band_model
 #' @param x,y data ordered in x
@@ -1004,6 +1059,11 @@ k4_fit_aleq <- function(y, bands, start=c(0,0,log(0.3))){
 
 #' @rdname k4_fit_lmom
 #' @param start transformed start vector
+#' @details Fixed shape limits: \code{k4_fit_lmom} searches \eqn{|k| \le 0.9}, \eqn{0.01 < h \le 3};
+#'   \code{k4_fit_aleq} \eqn{|k| \le 0.9}, \eqn{h \le 3}; \code{k4_fit_nls} (with or without drift) and
+#'   \code{k4_fit_nalr} \eqn{|k| \le 0.9}, \eqn{0.02 \le h \le 3} (log h is the coordinate), so neither
+#'   negative \eqn{h} nor the GEV submodel can be reached by them; a fit stopped at one of these faces is
+#'   returned as it is. For a box of your choice use \code{\link{k4_fit_varpro}} or \code{\link{k4_fit}}.
 #' @param drift model the slow linear rise of the Rancimat water-trap conductivity,
 #'   \code{y = g0 + m x + g1 F(x)}. Both induction-period readings are invariant to it, so the
 #'   equivalence theory is unaffected and only the fit improves.
@@ -1020,11 +1080,31 @@ k4_fit_nls <- function(x, y, start, drift = FALSE){
   list(theta=r[1:6], obj=r[7]) }
 
 #' @rdname k4_fit_lmom
+#' @param endrule end rule of the running median that presmooths the trace (see \code{\link{k4_runmed}});
+#'   \code{"truncated"} reproduces version 0.4.0.
+#' @param quad integration of the model band lengths, \code{"quantile"} or the \code{"gl"} rule of 0.4.0;
+#'   see \code{\link{k4_band_model}}. With \code{"gl"} the objective jumps where an end of the support
+#'   crosses a quadrature node, and a local search stops at the jumps.
+#' @param polish \code{FALSE}: from each start, Nelder--Mead and Nelder--Mead again from where it stopped,
+#'   the better kept (the search of 0.4.0). \code{TRUE}: restarted further until a restart lowers the
+#'   objective by less than a relative \eqn{10^{-10}} (at most five restarts).
+#' @details \code{k4_fit_nalr} is a local search. \code{start} may be a matrix with one transformed start
+#'   per row; each is searched and the lowest objective is kept (the earlier row on a tie). The paper's
+#'   Algorithm 1 starts from a neutral configuration and from the least-squares fit; pass both rows.
+#'   The baseline anchor is the median of the smoothed readings in the first three per cent of the points
+#'   (at least three), placed at the last of them (up to 0.4.0 at most 129 points were used, which differs
+#'   on series longer than 4300 points).
 #' @export
-k4_fit_nalr <- function(x, y, start, J=12L, lambda=1, w=9L, p=2){
-  r <- .C("arck4_fit_nalr", as.double(x), as.double(y), as.integer(length(x)),
-          as.integer(J), as.double(lambda), as.integer(w), .p_code(p),
-          as.double(start), out=double(7))$out
+k4_fit_nalr <- function(x, y, start, J=12L, lambda=1, w=9L, p=2,
+                        endrule = c("tukey", "median", "keep", "truncated"), polish = FALSE,
+                        quad = c("quantile", "gl")){
+  x <- as.double(x); y <- as.double(y)
+  stopifnot(length(x) == length(y), length(x) >= 3L, all(is.finite(x)), all(is.finite(y)))
+  S <- if (is.matrix(start)) start else matrix(start, nrow = 1L)
+  stopifnot(ncol(S) == 6L, nrow(S) >= 1L)
+  r <- .C("arck4_fit_nalr", x, y, as.integer(length(x)),
+          as.integer(J), as.double(lambda), as.integer(w), .p_code(p), .endrule_code(endrule),
+          .quad_code(quad), as.double(t(S)), as.integer(nrow(S)), as.integer(isTRUE(polish)), out=double(7))$out
   list(theta=r[1:6], obj=r[7]) }
 
 #' Quantile-domain induction readings and equivalence discrepancy for tilted beta-kernel
@@ -1353,47 +1433,98 @@ eq_E_sweep <- function(alpha, betas){
 #'
 #' All eight pipelines report the standard tangent reading from the same trace: the
 #' variable-projection least-squares fit with its GEV submodel selection (\code{LS}), running
-#' medians of window nine and twenty-one followed by least squares of the curve without drift
-#' (\code{med9-LS}, \code{med21-LS}), the banded arc-length estimator (\code{arc}), the GEV
+#' medians of window nine and twenty-one followed by least squares (\code{med9-LS}, \code{med21-LS};
+#' without drift unless \code{drift = TRUE}), the banded arc-length estimator (\code{arc}), the GEV
 #' submodel in its own right (\code{GEV-LS}), the selection fit past the run's measured
 #' transient cutoff (\code{transient-excised}), and the selection fit on each half-density
 #' index grid (\code{grid-odd}, \code{grid-even}). Every pipeline searches the box
-#' \code{bounds}, with \eqn{h} itself as the coordinate and starts on both sides of zero, so pass
-#' the box of the run's own point fit. Point estimates use the full start grid; a replicate starts
-#' from its pipeline's own point fit. Resampling indices come from per-replicate
+#' \code{bounds}, with \eqn{h} itself as the coordinate and starts on both sides of zero where the box allows them, so pass
+#' the box of the run's own point fit. Resampling indices come from per-replicate
 #' splitmix64 streams, so the result is identical whatever the OpenMP thread count and
 #' identical between the R and Python fronts.
 #'
-#' @param x,y the logged curve
+#' Starts. The least-squares pipelines take their point fits from a start grid (placed with the help of a
+#' running median of window 21 with the end rule \code{endrule}), and a replicate refits each of them
+#' from its own point fit. The objective of the banded arc-length pipeline has several local minima on
+#' real runs, and one local search lands in a minimum that depends on its start (on Peanut-1 of the
+#' induction archive the reading moved by 0.4 h between starts). With \code{arcstarts = "multi"} (the
+#' default) it is fitted from several base curves: at the point fit the \code{med9-LS} fit, the
+#' least-squares fit of pipeline \code{LS} (the selected one; the least-squares start of the paper's
+#' Algorithm 1), the \code{med21-LS} fit and the \code{GEV-LS} fit. From these bases further starts are
+#' laid: every shape of a grid of up to 99 that lies in \code{bounds} (\eqn{k} at nine values including both
+#' ends of \code{bounds}, \eqn{h} at eleven from -8 to 3) at three amplitudes (the plateau \eqn{g_1} times 1, 3 and 9, with location and scale placing the
+#' rise where the base rises and the curve passing through the base curve at both ends of the data). Each
+#' base, and in each amplitude the eight grid starts of lowest objective, are searched by restarted
+#' Nelder--Mead refined by Levenberg--Marquardt, with the shape clamped to \code{bounds}, and the lowest
+#' objective is kept. In a replicate the starts are the pipeline's own point fit and the same four fits
+#' of the replicate, without the grid. The order is fixed and a tie keeps the earlier start, so the result
+#' does not depend on the thread count. This is a careful search, not a certified global minimum. The
+#' amplitude starts are there because the band lengths see only the size of the slope: with drift a
+#' curve that rises more steeply over a falling line can match a rising one, and on real runs such a
+#' curve, with a negative slope \code{m}, is sometimes the lowest minimum (\code{arc_fit} returns
+#' \code{m}). \code{arcstarts = "single"} is the search of 0.4.0: one start (the \code{med9-LS} fit; in a
+#' replicate the point fit), Nelder--Mead twice. With \code{"multi"} a replicate of the arc pipeline is fitted
+#' only when its point fit succeeded; with \code{"single"}, as in 0.4.0, whenever the \code{med9-LS} point
+#' fit succeeded.
+#'
+#' Other rules. The point fits of the least-squares pipelines take the lowest physical minimum of the start
+#' grid (\code{g1 > 0} and the tangent reading inside the data) and fall back to the lowest minimum when
+#' none is physical; their replicates are local refits without that rule. The default \code{bounds} has
+#' \eqn{h \ge 0}, so by default \eqn{h} is searched on one side of zero only; pass a box with
+#' \eqn{h_{lo} < 0} (as \code{k4_fit} does by default) to search both. \code{transient-excised},
+#' \code{grid-odd} and \code{grid-even} are \code{NaN} when 30 or fewer points remain, and no replicate is
+#' drawn (all of \code{A} is \code{NaN}) when the free \code{LS} point fit fails.
+#'
+#' Reproducing 0.4.0: \code{endrule = "truncated", arcstarts = "single", arcquad = "gl"} gives the
+#' result of \code{k4_mv_boot} of arcstat 0.4.0 to the last bit (the end rule then also places the start
+#' grid, as it did in 0.4.0).
+#'
+#' @param x,y the logged curve (finite)
 #' @param cut transient cutoff in the units of \code{x}; \code{-Inf} excises nothing
 #' @param B bootstrap replicates; \code{0} returns point estimates only
 #' @param seed integer seed for the per-replicate streams
 #' @param bounds the admissible shape box \code{(k_lo, k_hi, h_lo, h_hi)}
-#' @param maxit Nelder--Mead iteration cap of a replicate refit
+#' @param maxit Nelder--Mead iteration cap of a replicate refit of the least-squares pipelines
 #' @param drift \code{TRUE} lets \code{med9-LS}, \code{med21-LS} and \code{arc} carry the linear drift
 #'   that the other five pipelines always carry. With \code{FALSE} the spread between pipelines is
 #'   mostly the effect of leaving the drift out.
-#' @return \code{list(a_pt, A)}: the eight named point estimates, and the \code{B} by eight
-#'   matrix of replicate readings (\code{NULL} when \code{B = 0})
+#' @param endrule end rule of every running median of the call (window 9 and 21 presmoothing, the arc
+#'   pipeline, and the start grid); see \code{\link{k4_runmed}}. Up to 0.4.0 it was \code{"truncated"}.
+#' @param arcstarts \code{"multi"} or \code{"single"}: how the arc pipeline is started (above).
+#' @param arcquad integration of the model band lengths of the arc pipeline, \code{"quantile"} or the
+#'   \code{"gl"} rule of 0.4.0 (see \code{\link{k4_band_model}}).
+#' @return \code{list(a_pt, A, arc_fit)}: the eight named point estimates, the \code{B} by eight
+#'   matrix of replicate readings (\code{NULL} when \code{B = 0}), and the point fit of the arc pipeline,
+#'   \code{c(g0, g1, mu, sg, k, h, obj, m)} (\code{obj} its objective, \code{m} its drift slope).
 #' @examples
 #' x <- seq(0, 20, length.out = 120)
 #' y <- 1 + 300 * k4_cdf(x, 8, 2.5, 0.2, 0.4) + 2 * sin(9871 * seq_along(x))
-#' k4_mv_boot(x, y, B = 0L, maxit = 300L)$a_pt
+#' k4_mv_boot(x, y, B = 0L, maxit = 300L, arcstarts = "single")$a_pt
+#' \donttest{
+#' ## the multi-start arc pipeline (the default) takes tens of seconds
+#' k4_mv_boot(x, y, B = 0L, maxit = 300L)$arc_fit
+#' }
 #' @export
 k4_mv_boot <- function(x, y, cut = -Inf, B = 50L, seed = 4207L,
-                       bounds = c(-0.98, 0.95, 0, 4), maxit = 1500L, drift = FALSE){
+                       bounds = c(-0.98, 0.95, 0, 4), maxit = 1500L, drift = FALSE,
+                       endrule = c("tukey", "median", "keep", "truncated"),
+                       arcstarts = c("multi", "single"), arcquad = c("quantile", "gl")){
   .arc_sync_threads()
-  n <- length(x); stopifnot(length(y) == n, B >= 0)
+  arcstarts <- match.arg(arcstarts)
+  n <- length(x); stopifnot(length(y) == n, B >= 0, length(bounds) == 4L,
+                            all(is.finite(x)), all(is.finite(y)))
   r <- .C("arck4_mv_boot", as.double(x), as.double(y), as.integer(n),
           as.double(if (is.finite(cut)) cut else -1e300), as.integer(B),
           as.integer(seed), as.double(bounds), as.integer(maxit), as.integer(drift),
-          a_pt = double(8), A = double(max(1L, B) * 8))
+          .endrule_code(endrule), as.integer(arcstarts == "multi"), .quad_code(arcquad),
+          a_pt = double(8), A = double(max(1L, B) * 8), arcfit = double(8))
   meth <- c("LS", "med9-LS", "med21-LS", "arc", "GEV-LS", "transient-excised",
             "grid-odd", "grid-even")
   a_pt <- r$a_pt; names(a_pt) <- meth
   A <- if (B > 0) matrix(r$A, nrow = B, ncol = 8, byrow = TRUE,
                          dimnames = list(NULL, meth)) else NULL
-  list(a_pt = a_pt, A = A)
+  list(a_pt = a_pt, A = A,
+       arc_fit = stats::setNames(r$arcfit, c("g0", "g1", "mu", "sg", "k", "h", "obj", "m")))
 }
 
 #' Variable-projection fit of the drifted kappa response
@@ -1547,6 +1678,7 @@ k4_locus_dist <- function(h, k, locus_h, locus_k) {
 #' @export
 arcc_exact_ci <- function(theta, cgrid = seq(0, arcc_c3max(), length.out = 81), B = 999L,
                           stat = 0L, group = 0L, level = 0.10, seed = 4207L){
+  .arc_sync_threads()
   ng <- length(cgrid)
   o <- .C(C_arcc_exact_ci, as.double(theta), as.integer(length(theta)), as.integer(B),
           as.integer(seed), as.double(cgrid), as.integer(ng), as.integer(stat),
@@ -1788,8 +1920,9 @@ bc_host_fit <- function(x, y, curve = NULL, it1 = 15L, it2 = 200L, keep = 6L, ep
 #' its own box and, where the point fit is the generalised extreme value submodel, with \eqn{h} held at
 #' zero. \code{k4eq_boot} does the same for a fit of \code{\link{k4eq_fit}}, refitted on the piece of
 #' the locus it lies on. Replicate \eqn{b} of a run draws from its own stream, determined by the run's
-#' seed and \eqn{b} alone, so the result does not depend on the number of threads or on which other runs
-#' are in the call.
+#' seed and \eqn{b} alone, so the result does not depend on the number of threads. With a single
+#' \code{seed} run \eqn{r} uses \code{seed + r - 1}, so dropping an earlier run changes the streams of
+#' the later ones; pass one seed per run to make each run independent of the others in the call.
 #'
 #' Every replicate is fitted under the settings of the point fit: the same box or bounds and locus, the
 #' same submodel, the same rule on physical fits (\code{gate}) and the same drift. The drift setting is
@@ -1819,8 +1952,9 @@ bc_host_fit <- function(x, y, curve = NULL, it1 = 15L, it2 = 200L, keep = 6L, ep
 #' @param maxit,it2 Nelder--Mead iterations per pass of a free refit; Levenberg--Marquardt steps of a
 #'   constrained one.
 #' @param gate the rule of the point fit. For \code{k4eq_boot}, \code{"best"} keeps a constrained
-#'   replicate only if its refit, a local search from the fitted point, ends at an interior physical
-#'   minimum; for \code{k4_boot}, \code{"best"} keeps a replicate only if its refit is physical
+#'   replicate only if its refit ends at an interior physical minimum: on the whole locus a local search
+#'   from the fitted point, with a tabulated locus the lowest interior physical minimum over the nodes of
+#'   the piece (a profile, not a local search); for \code{k4_boot}, \code{"best"} keeps a replicate only if its refit is physical
 #'   (\code{g1 > 0} and the tangent reading between 0 and \code{max(x)}). The others are \code{NaN}.
 #'   Pass \code{"best"} when the point fit was made with \code{gate = "best"}.
 #' @return a list: \code{boot}, an array of \code{B} rows by columns by runs. The columns are the two
@@ -1977,7 +2111,10 @@ wald_readings <- function(mu, lambda) {
 #' @inheritParams k4eq_fit
 #' @param lin a matrix with one row per run whose columns \code{g0, m, g1} (or the first three) are the
 #'   linear part.
-#' @param window running-median window (odd; the ends as in \code{\link[stats]{runmed}}).
+#' @param window running-median window (odd).
+#' @param endrule end rule of that running median (see \code{\link{k4_runmed}}); the default is Tukey's,
+#'   that of \code{stats::runmed}. (Up to 0.4.0 this routine had its own running median with that rule,
+#'   whose end point differed from \code{stats::runmed} by rounding, at most a few units in the last place.)
 #' @param ngrid,nmodel number of equally spaced levels for the data and for the model.
 #' @return a matrix with one row per run and columns \code{k, h, obj, t3, t4, lo, hi, nsol,
 #'   h_min, h_max}: the shape, the squared distance left, the two ratios of the data, the window, the
@@ -1991,7 +2128,7 @@ wald_readings <- function(mu, lambda) {
 #' k4_lmom_window(x, y, c(1, 0, 300))
 #' @export
 k4_lmom_window <- function(x, y, lin, bounds = c(-0.98, 0.95, -8, 4), window = 21L, ngrid = 3000L,
-                           nmodel = 4000L) {
+                           nmodel = 4000L, endrule = c("tukey", "median", "keep", "truncated")) {
   d <- .arc_runs(x, y)
   lin <- if (is.matrix(lin)) lin else matrix(lin, 1L)
   if (!is.null(colnames(lin)) && all(c("g0", "m", "g1") %in% colnames(lin)))
@@ -2000,7 +2137,8 @@ k4_lmom_window <- function(x, y, lin, bounds = c(-0.98, 0.95, -8, 4), window = 2
             all(diff(d$off) > window), ngrid >= 50L, nmodel >= 50L)
   .arc_sync_threads()
   r <- .C(C_arcbt_lmomw, d$X, d$Y, d$off, d$R, as.double(t(lin[, 1:3, drop = FALSE])), as.double(bounds),
-          as.integer(window), as.integer(ngrid), as.integer(nmodel), out = double(10 * d$R), NAOK = TRUE)$out
+          as.integer(window), .endrule_code(endrule), as.integer(ngrid), as.integer(nmodel),
+          out = double(10 * d$R), NAOK = TRUE)$out
   matrix(r, d$R, 10, byrow = TRUE, dimnames = list(d$names, c("k", "h", "obj", "t3", "t4", "lo", "hi",
          "nsol", "h_min", "h_max")))
 }
@@ -2018,22 +2156,41 @@ k4_lmom_window <- function(x, y, lin, bounds = c(-0.98, 0.95, -8, 4), window = 2
 #' spread on the curve at hand and \code{tau2} for a method component that would remain with the
 #' sampling error taken out. The step from \eqn{\delta^2} to \eqn{\tau^2} takes the bootstrap
 #' covariance as that of the estimates.
+#'
+#' Two rules decide which readings enter, and both change the result. First, a pipeline with fewer than
+#' \code{frac} times \code{nrow(A)} finite readings is left out altogether (by default, one with under 60
+#' per cent). Second, of the pipelines kept, only the replicates finite in every one are used (complete
+#' cases). How many pipelines were left out, and which, is returned, and a warning names them unless
+#' \code{warn = FALSE}. \code{frac = 0} keeps every pipeline (and then uses only the replicates finite in
+#' all of them).
 #' @param A a matrix of readings, replicates by pipelines.
-#' @param frac pipelines with a smaller share of finite readings are left out; then only replicates
-#'   finite in all the others are used.
+#' @param frac the least share of finite readings a pipeline needs to be kept, in \eqn{[0, 1]}.
+#' @param warn warn when a pipeline is left out.
 #' @return a named vector: \code{M} and \code{B} used, \code{v}, \code{w}, \code{delta2},
-#'   \code{share_delta} (\eqn{\delta^2/(\delta^2+v)}), \code{tau2} and \code{share_tau}; \code{NaN} with
-#'   fewer than three pipelines or replicates.
+#'   \code{share_delta} (\eqn{\delta^2/(\delta^2+v)}), \code{tau2}, \code{share_tau} and \code{dropped},
+#'   the number of pipelines left out; \code{NaN} (except \code{dropped}) with fewer than three pipelines
+#'   or replicates. Attribute \code{kept}: a logical vector, one per column of \code{A}, named by its
+#'   column names when it has them.
 #' @examples
 #' set.seed(1); e <- rnorm(200)
 #' A <- cbind(e, e + 0.1, e + 0.2)      # differences without error: w = 0
 #' k4_mv_share(A)
 #' @export
-k4_mv_share <- function(A, frac = 0.6) {
+k4_mv_share <- function(A, frac = 0.6, warn = TRUE) {
   A <- as.matrix(A)
-  stats::setNames(.C(C_arcbt_mvshare, as.double(t(A)), nrow(A), ncol(A), as.double(frac), out = double(8),
-                     NAOK = TRUE)$out,
-                  c("M", "B", "v", "w", "delta2", "share_delta", "tau2", "share_tau"))
+  stopifnot(length(frac) == 1L, is.finite(frac), frac >= 0, frac <= 1, ncol(A) >= 1L)
+  r <- .C(C_arcbt_mvshare, as.double(t(A)), nrow(A), ncol(A), as.double(frac), out = double(8),
+          kept = integer(ncol(A)), NAOK = TRUE)
+  kept <- stats::setNames(r$kept == 1L, colnames(A))
+  if (warn && any(!kept)) {
+    nm <- if (is.null(colnames(A))) as.character(which(!kept)) else colnames(A)[!kept]
+    warning(sprintf("k4_mv_share: %d pipeline(s) left out, fewer than %g per cent finite readings: %s",
+                    sum(!kept), 100 * frac, paste(nm, collapse = ", ")), call. = FALSE)
+  }
+  out <- stats::setNames(c(r$out, sum(!kept)),
+                         c("M", "B", "v", "w", "delta2", "share_delta", "tau2", "share_tau", "dropped"))
+  attr(out, "kept") <- kept
+  out
 }
 
 #' Kappa curves that share one shape, for many sets of runs in one call

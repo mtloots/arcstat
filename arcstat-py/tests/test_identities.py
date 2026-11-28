@@ -441,3 +441,119 @@ def test_bayesian_evidence_reference_size_and_r_quantile():
         pass
     else:
         raise AssertionError("a reference for another sample size must be refused")
+
+
+# --------------------------------------------------------------- 0.4.1: running median, band integral, multiverse
+def _median(v):
+    s = sorted(v); m = len(s)
+    return s[m // 2] if m % 2 else (s[m // 2 - 1] + s[m // 2]) / 2
+
+
+def _runmed_tukey(y, w):
+    """stats::runmed(y, w, endrule = "median") written out from R's definition (smoothEnds)."""
+    n = len(y); k = 1 + 2 * (w // 2)
+    if k > n:
+        k = 1 + 2 * ((n - 1) // 2)
+    h = k // 2
+    s = list(y)
+    for i in range(h, n - h):
+        s[i] = _median(y[i - h:i + h + 1])
+    if h < 1:
+        return s
+    t = list(s)
+    for j in range(1, h):
+        s[j] = _median(t[:2 * j + 1]); s[n - 1 - j] = _median(t[n - 2 * j - 1:])
+
+    def med3(a_, b_, c_):
+        m = b_
+        if a_ < b_:
+            if c_ < b_:
+                m = a_ if a_ >= c_ else c_
+        elif c_ > b_:
+            m = a_ if a_ <= c_ else c_
+        return m
+    s[0] = med3(t[0], s[1], s[1] - 2.0 * (s[2] - s[1]))
+    s[n - 1] = med3(t[n - 1], s[n - 2], s[n - 2] - 2.0 * (s[n - 3] - s[n - 2]))
+    return s
+
+
+def _runmed_040(y, w):
+    n = len(y); h = w // 2
+    return [_median(y[max(0, i - h):min(n, i + h + 1)]) for i in range(n)]
+
+
+def test_running_median_end_rules():
+    import random
+    rnd = random.Random(41)
+    for _ in range(300):
+        n = rnd.choice(list(range(1, 13)) + [25, 60, 301]); w = rnd.choice(list(range(1, 24)))
+        y = [round(rnd.gauss(0, 3), rnd.choice([0, 1, 8])) for _ in range(n)]
+        assert a.k4_runmed(y, w) == _runmed_tukey(y, w)
+        assert a.k4_runmed(y, w, "median") == _runmed_tukey(y, w)
+        assert a.k4_runmed(y, w, "truncated") == _runmed_040(y, w)
+        keep = _runmed_tukey(y, w)
+        kk = 1 + 2 * (w // 2)
+        if kk > n:
+            kk = 1 + 2 * ((n - 1) // 2)
+        hh = kk // 2
+        keep = [y[i] if (i < hh or i >= n - hh) else _median(y[i - hh:i + hh + 1]) for i in range(n)]
+        assert a.k4_runmed(y, w, "keep") == keep
+    mono = [float(i) for i in range(1, 51)]
+    assert a.k4_runmed(mono, 21) == mono
+    assert a.k4_runmed([float(i) for i in range(1, 11)], 5, "truncated") == [2, 2.5, 3, 4, 5, 6, 7, 8, 8.5, 9]
+    for bad in ([1.0, float("nan"), 3.0], [1.0, float("inf"), 3.0]):
+        try:
+            a.k4_runmed(bad, 3); assert False
+        except ValueError:
+            pass
+
+
+def test_band_integral_closed_form_with_p1():
+    br = [24.0 * i / 12 for i in range(13)]
+    for k, h in ((0.2, 0.4), (0.3, 0.95), (-0.5, 0.999), (0.0, 1.3), (0.6, 3.5), (0.9, -0.5), (0.0, 0.0)):
+        th = [1.0, 300.0, 8.0, 1.7, k, h]
+        F = a.k4_cdf(br, 8.0, 1.7, k, h)
+        ex = [br[j + 1] - br[j] + 300.0 * (F[j + 1] - F[j]) for j in range(12)]
+        got = a.k4_band_model(th, br, p=1.0)
+        assert max(abs(g / e - 1) for g, e in zip(got, ex)) < 1e-10
+
+
+def test_multiverse_0_4_1_settings():
+    x = [20.0 * i / 149 for i in range(150)]
+    F = a.k4_cdf(x, 8.0, 2.5, -0.3, 0.7)
+    y = [1 + 0.4 * x[i] + 300 * F[i] + 2 * math.sin(9871 * (i + 1)) for i in range(150)]
+    box = (-0.98, 0.95, -60.0, 4.0)
+    s = a.k4_mv_boot(x, y, B=0, bounds=box, maxit=300, drift=True, arcstarts="single", full=True)
+    m = a.k4_mv_boot(x, y, B=0, bounds=box, maxit=300, drift=True, full=True)
+    assert m[2][6] <= s[2][6]                       # multi-start never above the single start
+    assert _same(m[0][:3] + m[0][4:], s[0][:3] + s[0][4:])
+    r = a.k4_readings(m[2][:6])[0]
+    assert _same(m[0][3], r)
+    # thread identity of the 0.4.1 path
+    n0 = a.get_threads()
+    try:
+        res = []
+        for nt in (1, 2, 4):
+            a.set_threads(nt)
+            res.append(a.k4_mv_boot(x, y, B=3, bounds=box, maxit=300, drift=True, full=True))
+        assert _same(res[0], res[1]) and _same(res[0], res[2])
+    finally:
+        a.set_threads(n0)
+
+
+def test_mv_share_reports_dropped_pipelines():
+    import random
+    rnd = random.Random(3)
+    A = [[rnd.gauss(0, 1) + j / 10 for j in range(6)] for _ in range(40)]
+    v = a.k4_mv_share(A)
+    assert len(v) == 9 and v[8] == 0.0
+    B = [list(r) for r in A]
+    for i in range(30):
+        B[i][1] = float("nan")
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        vb, kept = a.k4_mv_share(B, return_kept=True)
+        assert any("left out" in str(x.message) for x in w)
+    assert vb[8] == 1.0 and kept == [True, False, True, True, True, True]
+    ref = a.k4_mv_share([[r[j] for j in range(6) if j != 1] for r in A], warn=False)
+    assert max(abs(p - q) for p, q in zip(vb[:8], ref[:8])) < 1e-12

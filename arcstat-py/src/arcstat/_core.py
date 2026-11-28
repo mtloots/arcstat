@@ -464,14 +464,14 @@ _lib.arck4_q.argtypes          = [_dp, _ip, _dp, _dp, _dp, _dp, _dp]
 _lib.arck4_cdf.argtypes        = [_dp, _ip, _dp, _dp, _dp, _dp, _dp]
 _lib.arck4_pdf.argtypes        = [_dp, _ip, _dp, _dp, _dp, _dp, _dp]
 _lib.arck4_tau34.argtypes      = [_dp, _dp, _ip, _dp]
-_lib.arck4_runmed.argtypes     = [_dp, _ip, _ip, _dp]
-_lib.arck4_band_model.argtypes = [_dp, _dp, _ip, _ip, _dp, _dp]
+_lib.arck4_runmed.argtypes     = [_dp, _ip, _ip, _ip, _dp]
+_lib.arck4_band_model.argtypes = [_dp, _dp, _ip, _ip, _dp, _ip, _dp]
 _lib.arck4_band_sample.argtypes= [_dp, _dp, _ip, _dp, _ip, _dp, _dp]
 _lib.arck4_readings.argtypes   = [_dp, _ip, _dp]
 _lib.arck4_fit_lmom.argtypes   = [_dp, _dp, _ip, _dp]
 _lib.arck4_fit_aleq.argtypes   = [_dp, _ip, _dp, _ip, _dp, _dp]
 _lib.arck4_fit_nls.argtypes    = [_dp, _dp, _ip, _dp, _dp]
-_lib.arck4_fit_nalr.argtypes   = [_dp, _dp, _ip, _ip, _dp, _ip, _dp, _dp, _dp]
+_lib.arck4_fit_nalr.argtypes   = [_dp, _dp, _ip, _ip, _dp, _ip, _dp, _ip, _ip, _dp, _ip, _ip, _dp]
 
 def _pcode(p):
     """The tropical norm is p = inf; the C signals it with any non-positive p."""
@@ -499,15 +499,39 @@ def k4_tau34(k, h, nodes=200):
     """Theoretical L-moment ratios of the standard kappa distribution"""
     out = (_ct.c_double * 4)(); _lib.arck4_tau34(_d1(k), _d1(h), _i(nodes), out); return list(out)
 
-def k4_runmed(y, w=9):
-    """Running median with shrinking symmetric windows at the edges"""
-    y = list(y); out = (_ct.c_double * len(y))()
-    _lib.arck4_runmed(_vec(y), _i(len(y)), _i(w), out); return list(out)
+_ENDRULES = {"tukey": 0, "median": 0, "keep": 1, "truncated": 2}
+def _endrule(e):
+    if e not in _ENDRULES:
+        raise ValueError("endrule must be one of 'tukey' ('median'), 'keep', 'truncated'")
+    return _ENDRULES[e]
 
-def k4_band_model(theta, breaks, nodes=60, p=2.0):
-    """Band arc lengths of a scaled kappa curve, under the p-norm (p=inf is the tropical one)"""
+def k4_runmed(y, w=9, endrule="tukey"):
+    """Running median of window w (an even w is taken as w + 1, a window longer than the series as the
+    largest odd number not above its length, as stats::runmed). endrule "tukey" (synonym "median") is
+    the end rule of stats::runmed(endrule = "median"), to the last bit; "keep" leaves the first and last
+    w // 2 points unchanged; "truncated" is the rule of arcstat 0.4.0 (median of the window cut to the
+    points available). See the R help page k4_runmed. y must be finite."""
+    import math
+    y = [float(v) for v in y]
+    if not all(math.isfinite(v) for v in y):
+        raise ValueError("k4_runmed: y must be finite")
+    if w < 1:
+        raise ValueError("k4_runmed: w must be at least one")
+    out = (_ct.c_double * len(y))()
+    _lib.arck4_runmed(_vec(y), _i(len(y)), _i(w), _i(_endrule(endrule)), out); return list(out)
+
+_QUADS = {"gl": 0, "quantile": 1}
+def _quad(q):
+    if q not in _QUADS:
+        raise ValueError("quad must be 'quantile' or 'gl'")
+    return _QUADS[q]
+
+def k4_band_model(theta, breaks, nodes=60, p=2.0, quad="quantile"):
+    """Band arc lengths of a scaled kappa curve, under the p-norm (p=inf is the tropical one). quad:
+    "quantile" integrates in the level u = F(x) (accurate at the ends of the support, where the density
+    has a power singularity); "gl" is the Gauss-Legendre rule of 0.4.0 (nodes per band). See the R help."""
     J = len(breaks) - 1; out = (_ct.c_double * J)()
-    _lib.arck4_band_model(_vec(theta), _vec(breaks), _i(J), _i(nodes), _d1(_pcode(p)), out)
+    _lib.arck4_band_model(_vec(theta), _vec(breaks), _i(J), _i(nodes), _d1(_pcode(p)), _i(_quad(quad)), out)
     return list(out)
 
 def k4_band_sample(x, y, breaks, p=2.0):
@@ -540,12 +564,22 @@ def k4_fit_nls(x, y, start):
     out = (_ct.c_double * 7)()
     _lib.arck4_fit_nls(_vec(x), _vec(y), _i(len(x)), _vec(start), out); return list(out)
 
-def k4_fit_nalr(x, y, start, J=12, lam=1.0, w=9, p=2.0):
-    """Deterministic kappa fits: L-moment shape inversion, quantile-domain arc-length shape fit,
-    curve-domain NLS and NALR (banded arc lengths of the running-median presmoothed polyline)"""
+def k4_fit_nalr(x, y, start, J=12, lam=1.0, w=9, p=2.0, endrule="tukey", polish=False, quad="quantile"):
+    """NALR fit (banded arc lengths of the running-median presmoothed polyline). start: one transformed
+    start (6 values) or a list of them, each searched and the lowest objective kept (the earlier on a
+    tie). endrule: of the running median (k4_runmed); "truncated" reproduces 0.4.0. polish: restart
+    Nelder-Mead until it stops improving. Returns theta (6) and the objective, as the R front."""
+    import math
+    x = [float(v) for v in x]; y = [float(v) for v in y]
+    if len(x) != len(y) or len(x) < 3 or not all(math.isfinite(v) for v in x + y):
+        raise ValueError("k4_fit_nalr: x and y must be finite, of one length, at least 3")
+    S = [list(start)] if not hasattr(start[0], "__len__") else [list(r) for r in start]
+    if any(len(r) != 6 for r in S):
+        raise ValueError("k4_fit_nalr: a start has six values")
     out = (_ct.c_double * 7)()
     _lib.arck4_fit_nalr(_vec(x), _vec(y), _i(len(x)), _i(J), _d1(lam), _i(w),
-                        _d1(_pcode(p)), _vec(start), out)
+                        _d1(_pcode(p)), _i(_endrule(endrule)), _i(_quad(quad)), _vec([v for r in S for v in r]),
+                        _i(len(S)), _i(int(bool(polish))), out)
     return list(out)
 
 _lib.arceqfit_bc.argtypes = [_dp, _dp, _ip, _dp, _ip, _ip, _ip, _dp, _dp, _ip, _dp, _dp, _dp]
@@ -758,8 +792,9 @@ def wald_readings(mu, lam):
     _lib.arcbt_wald_readings(_vec(mu), _vec(lam), _i(len(mu)), out)
     return _rows(list(out), 3)
 
-_lib.arcbt_lmomw.argtypes = [_dp, _dp, _ip, _ip, _dp, _dp, _ip, _ip, _ip, _dp]
-def k4_lmom_window(x, y, lin, bounds=(-0.98, 0.95, -8.0, 4.0), window=21, ngrid=3000, nmodel=4000):
+_lib.arcbt_lmomw.argtypes = [_dp, _dp, _ip, _ip, _dp, _dp, _ip, _ip, _ip, _ip, _dp]
+def k4_lmom_window(x, y, lin, bounds=(-0.98, 0.95, -8.0, 4.0), window=21, ngrid=3000, nmodel=4000,
+                   endrule="tukey"):
     """Windowed L-moment matching of kappa shapes, many runs in one call; see the R function of the same
     name. lin: rows (g0, m, g1). Returns per run (k, h, obj, t3, t4, lo, hi, nsol, h_min, h_max)."""
     X, Y, off, R = _runs(x, y)
@@ -767,17 +802,30 @@ def k4_lmom_window(x, y, lin, bounds=(-0.98, 0.95, -8.0, 4.0), window=21, ngrid=
     if len(L) != 3 * R or window % 2 != 1 or any(b - a <= window for a, b in zip(off, off[1:])):
         raise ValueError("lin needs three columns and a row per run; window must be odd and below n")
     out = (_ct.c_double * (10 * R))()
-    _lib.arcbt_lmomw(_vec(X), _vec(Y), _iv(off), _i(R), _vec(L), _vec(bounds), _i(window), _i(ngrid),
-                     _i(nmodel), out)
+    _lib.arcbt_lmomw(_vec(X), _vec(Y), _iv(off), _i(R), _vec(L), _vec(bounds), _i(window),
+                     _i(_endrule(endrule)), _i(ngrid), _i(nmodel), out)
     return _rows(list(out), 10)
 
-_lib.arcbt_mvshare.argtypes = [_dp, _ip, _ip, _dp, _dp]
-def k4_mv_share(A, frac=0.6):
+_lib.arcbt_mvshare.argtypes = [_dp, _ip, _ip, _dp, _dp, _ip]
+def k4_mv_share(A, frac=0.6, warn=True, return_kept=False):
     """Variance components of the pipelines of k4_mv_boot; see the R function of the same name. Returns
-    (M, B, v, w, delta2, share_delta, tau2, share_tau)."""
-    out = (_ct.c_double * 8)()
-    _lib.arcbt_mvshare(_vec([v for r in A for v in r]), _i(len(A)), _i(len(A[0])), _d1(frac), out)
-    return list(out)
+    (M, B, v, w, delta2, share_delta, tau2, share_tau, dropped). A pipeline with fewer than frac * len(A)
+    finite readings is left out (dropped counts them, and a warning is issued unless warn=False); of the
+    others only the replicates finite in all are used. return_kept=True returns (values, kept), kept a
+    list of booleans, one per pipeline."""
+    import warnings
+    if not 0.0 <= frac <= 1.0:
+        raise ValueError("frac must lie in [0, 1]")
+    M = len(A[0])
+    out = (_ct.c_double * 8)(); kept = (_ct.c_int * M)()
+    _lib.arcbt_mvshare(_vec([v for r in A for v in r]), _i(len(A)), _i(M), _d1(frac), out, kept)
+    kb = [bool(v) for v in kept]
+    nd = kb.count(False)
+    if warn and nd:
+        warnings.warn("k4_mv_share: %d pipeline(s) left out, fewer than %g per cent finite readings: %s"
+                      % (nd, 100 * frac, ", ".join(str(i + 1) for i, k in enumerate(kb) if not k)))
+    vals = list(out) + [float(nd)]
+    return (vals, kb) if return_kept else vals
 
 _lib.arcsh_fit.argtypes = [_dp, _dp, _ip, _ip, _ip, _ip, _ip, _dp, _ip, _ip, _dp, _dp]
 def k4_shared_fit(x, y, sets=None, bounds=(-0.98, 0.95, -3.0, 4.0), drift=True, dense=False):
@@ -823,6 +871,8 @@ def k4_shared_perm(x, y, group, problem=None, rss_free=None, bounds=(-0.98, 0.95
             if group[i] not in seen:
                 seen.append(group[i])
             g.append(seen.index(group[i]))
+    if any(v >= 32 for v in g):
+        raise ValueError("at most 32 groups in a problem, as in the R front")
     out = (_ct.c_double * (5 * Q))(); p = (_ct.c_double * (Q * len(slack)))()
     _lib.arcsh_perm(_vec(X), _vec(Y), _iv(off), _i(Q), _iv(poff), _iv(g), _vec(bounds), _i(int(bool(drift))),
                     _i(int(bool(dense))), _vec(slack), _i(len(slack)), _i(int(maxalloc)), out, p)
@@ -904,24 +954,37 @@ def k4eq_boot(x, y, fit, locus=None, bounds=(-0.98, 0.95, -60.0, 4.0), B=400, se
                          _i(it2), _i(_gate(gate)), _iv(dr), bl, out)
     return [_rows(r, 5) for r in _rows(list(out), 5 * B)], list(bl)
 
-_lib.arck4_mv_boot.argtypes = [_dp, _dp, _ip, _dp, _ip, _ip, _dp, _ip, _ip, _dp, _dp]
+_lib.arck4_mv_boot.argtypes = [_dp, _dp, _ip, _dp, _ip, _ip, _dp, _ip, _ip, _ip, _ip, _ip, _dp, _dp, _dp]
 def k4_mv_boot(x, y, cut=float("-inf"), B=50, seed=4207, bounds=(-0.98, 0.95, 0.0, 4.0),
-               maxit=1500, drift=False):
+               maxit=1500, drift=False, endrule="tukey", arcstarts="multi", arcquad="quantile",
+               full=False):
     """The fitting-method multiverse of one induction run: eight admissible pipelines under one
     moving-block residual bootstrap, all in the shared C back end. Same pipelines, replicate
     policy and per-replicate splitmix64 streams as the R front; byte-identical output whatever
     the thread count. Returns (a_pt, A): the eight point estimates in method order (LS, med9-LS,
     med21-LS, arc, GEV-LS, transient-excised, grid-odd, grid-even), and B rows of replicate
-    readings (None when B == 0). drift: med9-LS, med21-LS and arc carry the linear drift too."""
+    readings (None when B == 0). drift: med9-LS, med21-LS and arc carry the linear drift too.
+    endrule: of every running median of the call (k4_runmed). arcstarts: "multi" fits the arc pipeline
+    from several starts, "single" as 0.4.0 (see the R help page). arcquad: "quantile" or the "gl" rule
+    of 0.4.0 for its band lengths. endrule="truncated", arcstarts="single", arcquad="gl" reproduces 0.4.0. full=True returns (a_pt, A, arc_fit), arc_fit the point fit of
+    the arc pipeline (g0, g1, mu, sg, k, h, obj, m)."""
+    import math
+    if arcstarts not in ("multi", "single"):
+        raise ValueError("arcstarts must be 'multi' or 'single'")
     n = len(x)
+    if len(y) != n or len(bounds) != 4 or B < 0 or not all(math.isfinite(float(v)) for v in list(x) + list(y)):
+        raise ValueError("k4_mv_boot: x and y finite and of one length, bounds of four, B >= 0")
     a_pt = (_ct.c_double * 8)()
     A = (_ct.c_double * (max(1, B) * 8))()
+    af = (_ct.c_double * 8)()
     _lib.arck4_mv_boot(_vec(x), _vec(y), _i(n),
-                       _d1(cut if cut == cut and cut > float("-inf") else -1e300),
+                       _d1(cut if math.isfinite(cut) else -1e300),   # as R: a non-finite cut excises nothing
                        _i(B), _i(seed), _vec(bounds), _i(maxit),
-                       _i(int(bool(drift))), a_pt, A)
+                       _i(int(bool(drift))), _i(_endrule(endrule)), _i(int(arcstarts == "multi")),
+                       _i(_quad(arcquad)),
+                       a_pt, A, af)
     rows = [list(A[r * 8:(r + 1) * 8]) for r in range(B)] if B > 0 else None
-    return list(a_pt), rows
+    return (list(a_pt), rows, list(af)) if full else (list(a_pt), rows)
 
 _lib.arck4_fit_varpro.argtypes = [_dp, _dp, _ip, _dp, _ip, _ip, _dp, _dp, _dp]
 def k4_fit_varpro(x, y, starts, maxit=1500, bounds=(-0.98, 0.95, 0.0, 4.0), hfix=None):

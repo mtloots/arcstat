@@ -28,6 +28,73 @@
   (drift, submodel, box or bounds, locus piece and gate): a block as long as the series makes the
   replicate the data themselves, whose refit must return the point fit.
 
+## Running median: one routine, the end rule of `stats::runmed()`
+
+* `k4_runmed()` was documented as "shrinking symmetric windows at the edges" but cut the window to the
+  points available and took the median of what remained, so at the first and last `(w - 1)/2` points the
+  window was not symmetric and a monotone end was pulled towards the interior (`k4_runmed(1:10, 5)` gave
+  2, 2.5, 3, ..., 8, 8.5, 9). `k4_lmom_window()` had a second running median with Tukey's end rule. There is
+  now one C routine for every caller, with `endrule = "tukey"` (the default; `"median"` is a synonym), equal
+  to `stats::runmed(endrule = "median")` to the last bit, `"keep"`, and `"truncated"`, the old rule, which
+  reproduces 0.4.0 exactly. An even window is taken as `w + 1` and a window longer than the series is
+  shortened, as `stats::runmed()` does. Non-finite values are refused.
+* `endrule` is an argument of `k4_runmed()`, `k4_fit_nalr()`, `k4_mv_boot()` and `k4_lmom_window()`. The
+  new default changes the results of `k4_fit_nalr()` and of the `med9-LS`, `med21-LS` and `arc` pipelines of
+  `k4_mv_boot()` on series whose ends are not flat. In `k4_mv_boot()` the rule also places the start grid of
+  the least-squares pipelines (in 0.4.0 the truncated rule did); the start grids of `k4_fit()`, `k4eq_fit()`
+  and `wald_fit()` keep the truncated rule (they only place starts).
+* The baseline anchor of the banded fit is the median of the first three per cent of the smoothed points, as
+  documented; up to 0.4.0 at most 129 points were used (series longer than 4300 points).
+
+## Banded arc-length fit
+
+* The model band lengths were integrated by a fixed 60-point Gauss--Legendre rule per band. The kappa density
+  has a power singularity at an end of its support (h > 0: a near-jump from zero at the lower end when h is
+  near one, infinite for h > 1; k > 0: at the upper end), and in a band holding such an end the rule was in
+  error by up to several per cent, with an error that jumped whenever the end crossed a node. The objective
+  of the banded fit was therefore discontinuous (by 0.3 on a real run, at h = 0.92), and the optimiser
+  stopped at the jumps. The band lengths are now integrated in the level `u = F(x)`, on a logarithmic scale,
+  by the double-exponential rule, accurate to about 1e-13 for `p = 1` and `2` (`k4_band_model(quad =
+  "quantile")`, the default; `quad = "gl"` is the old rule). `k4_fit_nalr()` has `quad`, `k4_mv_boot()` has
+  `arcquad`.
+* The arc pipeline of `k4_mv_boot()` was started once, from the `med9-LS` fit, although its objective has
+  several local minima (on one run of the induction archive the reading moved by 0.4 h between starts). It is
+  now fitted from four base curves (the `med9-LS`, `LS`, `med21-LS` and `GEV-LS` fits) and a grid of shapes
+  and amplitudes laid on them, by restarted Nelder--Mead refined by Levenberg--Marquardt with the shape
+  clamped to the box, and the lowest objective is kept; a replicate starts from the point fit and the four
+  fits of the replicate (`arcstarts = "multi"`, the default; `"single"` is the old search). The result is
+  the same at any thread count. `k4_mv_boot()` also returns `arc_fit`, the point fit of the arc pipeline with
+  its objective and drift slope.
+* `k4_mv_boot(endrule = "truncated", arcstarts = "single", arcquad = "gl")` reproduces 0.4.0 to the last bit.
+* `k4_fit_nalr()` accepts a matrix of starts (one per row; the lowest objective is kept) and `polish = TRUE`
+  (Nelder--Mead restarted until it stops improving).
+
+## Multiverse shares
+
+* `k4_mv_share()` left out, silently, every pipeline with fewer than `frac` (60 per cent) finite readings,
+  and then used only the replicates finite in all the others. Both rules are now documented; the result
+  gains `dropped`, the number of pipelines left out, and an attribute `kept`, and a warning names the
+  pipelines left out (`warn = FALSE` silences it). The default is unchanged.
+
+## Found by an audit of the documentation against the code
+
+* `k4_fit_varpro()` (and the replicates of `k4_boot()` and `k4_mv_boot()`, which use it) returned a start
+  outside the box as a fit with a finite residual sum of squares when no start reached a point of the box;
+  it now returns no fit.
+* `k4_fit(gate = "best", gev = TRUE)` took the h = 0 submodel without checking that it was physical when the
+  free fit had found no physical minimum; with a gate the submodel is now taken only if it is physical.
+* `k4_band_trop_mean()` assigned a segment to the band of its right endpoint, and segments outside the
+  breaks to the first or last band; it now uses the rule of `k4_band_sample()` (the midpoint, half-open),
+  as its documentation said, so that the observed band lengths and their means are over the same segments.
+* `arcc_exact_ci()` now reads the thread setting of `options(arcstat.threads)` itself.
+* Python: `k4_mv_boot(cut = inf)` excised every point where R excises none; it now excises none.
+  `k4_shared_perm()` refuses more than 32 groups in a problem, as R does.
+* Help pages corrected: the fixed shape limits of `k4_fit_lmom()`, `k4_fit_aleq()`, `k4_fit_nls()` and
+  `k4_fit_nalr()`; the quadrature of `al_band_model_star()`; the gate of `k4eq_boot()` with a tabulated
+  locus (a profile over the nodes, not a local search); the seeds of `k4_boot()` and `k4eq_boot()` with a
+  single seed; and in `k4_mv_boot()` the physical rule of the least-squares point fits, the default box
+  (h >= 0 only), and the cases that return `NaN`.
+
 # arcstat 0.4.0
 
 ## New features
